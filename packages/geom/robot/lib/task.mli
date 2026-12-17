@@ -100,6 +100,80 @@ val primitive
   -> target:'d Geom.Cga.t
   -> 'd t
 
+(** [align ?normalize model ~frame ~reference ~target] drives the grade-pure
+    blade [reference], attached to [frame], onto [target] of the same grade [k]
+    by subtracting their conformal representatives directly:
+
+    {[
+     E(q) = (M(q) reference M(q)~ - target)_(grade k)
+    ]}
+
+    compacted to the [binom(5, k)] blades of grade [k] ([5] for points, spheres
+    and planes; [10] for lines, circles and point pairs). Unlike {!primitive} on
+    two points — whose contraction [-d^2 / 2] is quadratic and has vanishing
+    Jacobian at coincidence — {!align} on two points is linear in [x(q) - y] at
+    the goal, giving a full-rank Jacobian and quadratic Gauss-Newton
+    convergence. Both objects are normalized as in {!primitive} when
+    [?normalize] is [true] (the default), except that hyperbolic point pairs keep
+    their canonical outer-product scale [Y_1 and Y_2].
+
+    Raises [Invalid_argument] if [reference] and [target] do not have the same
+    grade. *)
+val align
+  :  ?normalize:bool
+  -> Robot.t
+  -> frame:Robot.frame
+  -> reference:'d Geom.Cga.t
+  -> target:'d Geom.Cga.t
+  -> 'd t
+
+(** [point_pair ?normalize ?point_a ?point_b model ~frame_a ~frame_b ~target] is
+    the cooperative two-branch outer-product task: carry [point_a] (defaulting
+    to [frame_a]'s origin {!Geom.Cga.e0}) by [frame_a] and [point_b] (defaulting
+    to [frame_b]'s origin) by [frame_b], wedge them into the direct point pair
+    [X_a(q) and X_b(q)], and subtract [target = Y_1 and Y_2] across the ten
+    grade-2 blades. Because a 2D hyperbolic plane in [R^(4,1)] cuts the
+    normalised null paraboloid in exactly two points, vanishing of this
+    10-component residual uniquely locks [X_a(q) = Y_1] and [X_b(q) = Y_2] in
+    orientation order. Its analytic Jacobian applies the Leibniz rule
+    [dX_a and X_b + X_a and dX_b] across both branches of the kinematic tree. *)
+val point_pair
+  :  ?normalize:bool
+  -> ?point_a:'d Geom.Cga.t
+  -> ?point_b:'d Geom.Cga.t
+  -> Robot.t
+  -> frame_a:Robot.frame
+  -> frame_b:Robot.frame
+  -> target:'d Geom.Cga.t
+  -> 'd t
+
+(** [sphere_avoidance ?margin ?point model ~frame ~sphere] is the one-sided
+    spherical obstacle barrier (dimension [1]): carry [point] (defaulting to
+    [frame]'s origin {!Geom.Cga.e0}) into the world and evaluate
+
+    {[
+     max (0, X_frame(q) dot S_safe)
+    ]}
+
+    where [S_safe] is [sphere] normalised and inflated radially by [?margin]
+    (default [0.], in the model's length units). Because [X dot S = -(d^2 - r^2)/2]
+    is positive strictly inside the sphere and negative outside, both the
+    residual and its Jacobian vanish identically whenever [frame] is at least
+    [r + margin] from the sphere's centre. *)
+val sphere_avoidance
+  :  ?margin:float
+  -> ?point:'d Geom.Cga.t
+  -> Robot.t
+  -> frame:Robot.frame
+  -> sphere:'d Geom.Cga.t
+  -> 'd t
+
+(** [posture model ~target] is the joint-space regulariser [q - target] of
+    dimension [Robot.dof model], with identity Jacobian. Stack a scaled copy
+    with a primary task to resolve kinematic redundancy toward a resting
+    posture. *)
+val posture : Robot.t -> target:'d Robot.q -> 'd t
+
 (** [custom ?label model ~dim ~residual ~jacobian] is a task defined by its two
     maps, for the residuals this module does not know about. [residual q] must
     have shape [batch_shape @ [|dim|]] and [jacobian q] shape

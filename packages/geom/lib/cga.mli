@@ -168,6 +168,12 @@ val is_round : 'd t -> 'd Nx.bool_t
     blade; it is zero when the points coincide. *)
 val point_pair : 'd t -> 'd t -> 'd t
 
+(** [point_pair_points p] recovers the two conformal points [(x, y)] of a
+    separated point pair [p = point_pair x y], in order, each normalised so that
+    [e_infinity dot x = -1]. Both results have [p]'s shape. For a non-hyperbolic
+    or zero blade ([p^2 <= 0]) the result is unspecified. *)
+val point_pair_points : 'd t -> 'd t * 'd t
+
 (** [line x y] is the line through two points, in the dual (constraint)
     representation:
 
@@ -228,11 +234,12 @@ val sphere_through : 'd t -> 'd t -> 'd t -> 'd t -> 'd t
 
 (** {1:incidence Incidence, distance and meet} *)
 
-(** [incident x o] is [true] where the point [x] lies on the object blade [o],
-    that is, where [x dot o = 0] (up to floating-point tolerance). It works for
-    every object in the working representation: a point, a point pair, a
-    circle, a sphere, a line and a plane. For a point object it is the
-    zero-distance test; for a point pair it selects the two points. *)
+(** [incident x o] is [true] where the point [x] lies on the non-zero object
+    blade [o], up to floating-point tolerance: [x dot o = 0] for an IPNS
+    constraint blade (a point, sphere, plane, line or circle) and [x and o = 0]
+    for a direct hyperbolic 2-blade (a separated point pair). It works for every
+    object in the working representation; for a point object it is the
+    zero-distance test, and for a point pair it selects the two points. *)
 val incident : 'd t -> 'd t -> 'd Nx.bool_t
 
 (** [distance2 x y] is the squared Euclidean distance between two points,

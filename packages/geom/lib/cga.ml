@@ -144,13 +144,41 @@ let is_zero a =
 let is_flat a = is_zero (A.inner (place (beside a) einf) a)
 let is_round a = logical_not (is_flat a)
 let point_pair x y = A.op x y
+
+let point_pair_points p =
+  let open Infix in
+  let batch = A.batch_shape p in
+  let p2 = A.coeff (A.gp p p) (Blade.of_int 0) in
+  let pos = greater_s p2 0. in
+  let s = where pos (Nx.sqrt (where pos p2 (ones_like p2))) (zeros_like p2) in
+  let s_scalar = expand batch s * place (beside p) A.one in
+  let v = A.inner (place (beside p) einf) p in
+  let first = normalize_point (A.grade 1 (A.gp (p - s_scalar) v)) in
+  let second = normalize_point (A.grade 1 (A.gp (p + s_scalar) v)) in
+  first, second
+
 let line x y = A.dual (A.op (A.op x y) (place (beside x) einf))
 let line_of_planes p1 p2 = A.op p1 p2
 let circle x y z = A.dual (A.op (A.op x y) z)
 let circle_of_spheres s1 s2 = A.op s1 s2
 let plane_through x y z = A.dual (A.op (A.op (A.op x y) z) (place (beside x) einf))
 let sphere_through x y z w = A.dual (A.op (A.op (A.op x y) z) w)
-let incident x o = is_zero (A.inner x o)
+
+let is_direct_pair o =
+  let grade2_defect = Infix.(o - A.grade 2 o) in
+  logical_and (is_zero grade2_defect) (less_s (A.norm2 o) (-1e-7))
+
+let incident x o =
+  let _, o_b =
+    match broadcast_arrays [ x; o ] with
+    | [ xb; ob ] -> xb, ob
+    | _ -> assert false
+  in
+  let on_object =
+    where (is_direct_pair o_b) (is_zero (A.op x o_b)) (is_zero (A.inner x o_b))
+  in
+  logical_and (logical_not (is_zero o_b)) on_object
+
 let distance2 x y = Infix.(A.scalar_prod x y *$ -2.)
 
 (* The root reads a placeholder where [distance2] is not positive, so that

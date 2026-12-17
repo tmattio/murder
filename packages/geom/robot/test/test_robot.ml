@@ -966,6 +966,10 @@ let test_device_set () =
   let q = cfg [ [ 0.1; -0.4; 0.7; 0.2; -0.3; 0.5 ]; [ 0.; 0.3; -0.2; 1.; 0.4; -0.6 ] ] in
   same "pose" (R.pose m ~frame:ee q) (R.pose m ~frame:ee (on q));
   same "link motors" (R.link_motors m q) (R.link_motors m (on q));
+  same "joint poses" (R.joint_poses m q) (R.joint_poses m (on q));
+  same "world screws" (R.world_screws m q) (R.world_screws m (on q));
+  same "world generators" (R.world_generators m q) (R.world_generators m (on q));
+  same "clamp" (R.clamp m q) (R.clamp m (on q));
   same "the Jacobian" (R.jacobian m ~frame:ee q) (R.jacobian m ~frame:ee (on q));
   same "the twist" (R.twist m ~frame:ee q q) (R.twist m ~frame:ee (on q) (on q));
   same "the bias" (R.bias m ~frame:ee q q) (R.bias m ~frame:ee (on q) (on q));
@@ -973,6 +977,125 @@ let test_device_set () =
     "manipulability"
     (R.manipulability m ~frame:ee q)
     (R.manipulability m ~frame:ee (on q))
+
+let test_branched_tree_and_generators () =
+  (* A Y-shaped tree with a fixed mount and two independent distal branches:
+     root -> mount (Fixed) -> trunk (c=0) -> { left (c=1), right (c=2) }. *)
+  let tree =
+    match
+      R.create
+        ~links:[ "root"; "mount"; "trunk"; "left"; "right" ]
+        ~joints:
+          [ { name = "j_mount"
+            ; kind = R.Fixed
+            ; parent = "root"
+            ; child = "mount"
+            ; origin = M.translate3 0. 0. 0.2
+            ; limits = None
+            }
+          ; { name = "j_trunk"
+            ; kind = R.Revolute (0., 0., 1.)
+            ; parent = "mount"
+            ; child = "trunk"
+            ; origin = M.translate3 0.1 0. 0.
+            ; limits = Some (-1.0, 1.0)
+            }
+          ; { name = "j_left"
+            ; kind = R.Revolute (0., 1., 0.)
+            ; parent = "trunk"
+            ; child = "left"
+            ; origin = M.translate3 0.3 0.1 0.
+            ; limits = Some (-0.5, 0.8)
+            }
+          ; { name = "j_right"
+            ; kind = R.Prismatic (1., 0., 0.)
+            ; parent = "trunk"
+            ; child = "right"
+            ; origin = M.translate3 0.3 (-0.1) 0.
+            ; limits = None
+            }
+          ]
+        ~frames:
+          [ { name = "tip_l"; link = "left"; pose = M.translate3 0.2 0. 0. }
+          ; { name = "tip_r"; link = "right"; pose = M.translate3 0.2 0. 0. }
+          ]
+        ()
+    with
+    | Ok t -> t
+    | Error msg -> failwith msg
+  in
+  let tip_l = R.frame tree "tip_l"
+  and tip_r = R.frame tree "tip_r" in
+  equal
+    ~msg:"moving_joint_names skips Fixed joints"
+    (array string)
+    [| "j_trunk"; "j_left"; "j_right" |]
+    (R.moving_joint_names tree);
+  equal
+    ~msg:"ancestors of left branch"
+    (array int)
+    [| 0; 1 |]
+    (R.ancestors tree ~frame:tip_l);
+  equal
+    ~msg:"ancestors of right branch"
+    (array int)
+    [| 0; 2 |]
+    (R.ancestors tree ~frame:tip_r);
+  let clamped = R.clamp tree (q_of [ 2.5; -1.2; 42.0 ]) in
+  equal_floats
+    ~msg:"clamp respects finite and infinite bounds"
+    [| 1.0; -0.5; 42.0 |]
+    clamped;
+  let q = q_of [ 0.4; -0.3; 0.15 ] in
+  let poses = R.joint_poses tree q in
+  let screws = R.world_screws tree q in
+  let gens = R.world_generators tree q in
+  equal ~msg:"joint_poses shape" (array int) [| 3; 8 |] (shape poses);
+  equal ~msg:"world_screws shape" (array int) [| 3; 6 |] (shape screws);
+  equal ~msg:"world_generators shape" (array int) [| 3; 8 |] (shape gens);
+  (* For every frame and every coordinate c, column c of [motion_jacobian] is
+     [(world_generators)_c * pose] if c is an ancestor and 0 otherwise, and in
+     CGA [d(M_f X M_f~)/dq_c = 2 * commutator(B_c, M_f X M_f~)]. *)
+  let module Cga = Geom.Cga in
+  let x_body = Cga.point3 0.05 (-0.02) 0.03 in
+  List.iter
+    (fun (fname, fi) ->
+       let anc = R.ancestors tree ~frame:fi in
+       let mf = R.pose tree ~frame:fi q in
+       let dm = R.motion_jacobian tree ~frame:fi q in
+       let xf = Cga.apply_motor mf x_body in
+       for c = 0 to R.dof tree - 1 do
+         let col_dm = slice [ R (0, 8); I c ] dm |> reshape [| 8 |] in
+         let on_branch = Array.mem c anc in
+         if not on_branch
+         then
+           equal_tensor
+             ~msg:(fname ^ ": off-branch dm is zero")
+             (zeros f32 [| 8 |])
+             col_dm
+         else (
+           let gc = slice [ I c ] gens in
+           equal_tensor
+             ~msg:(fname ^ ": on-branch dm = world_generator * M_f")
+             (M.mul gc mf)
+             col_dm;
+           let bc_cga = Cga.of_motor gc in
+           let dxf_comm = Infix.(Cga.commutator bc_cga xf *$ 2.) in
+           let h = 1e-3 in
+           let bump_c s =
+             let a = Array.copy (arr32 q) in
+             a.(c) <- a.(c) +. s;
+             Cga.apply_motor (R.pose tree ~frame:fi (create f32 [| 3 |] a)) x_body
+           in
+           let dxf_fd = Infix.((bump_c h - bump_c (-.h)) /$ (2. *. h)) in
+           equal_tensor
+             ~msg:(fname ^ ": CGA screw commutator matches FD")
+             ~rel:2e-3
+             ~abs:2e-3
+             dxf_fd
+             dxf_comm)
+       done)
+    [ "tip_l", tip_l; "tip_r", tip_r ]
 
 let () =
   exit
@@ -993,6 +1116,7 @@ let () =
            ; test "the body Jacobian" test_body_jacobian
            ; test "the motor Jacobian" test_motion_jacobian
            ; test "the tangent map" test_pose_tangent
+           ; test "branched trees and world generators" test_branched_tree_and_generators
            ]
        ; group
            "velocities"

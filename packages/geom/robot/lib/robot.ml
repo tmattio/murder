@@ -107,6 +107,7 @@ module Make (Mo : MOTION) = struct
   let i64 n = Nx.scalar int64 (Int64.of_int n)
   let take_axis ~axis idx x = take ~axis (place (beside x) idx) x
   let by_screw = Pattern.v "b n i j, n j -> b i n | j"
+  let by_screw_row = Pattern.v "b n i j, n j -> b n i | j"
   let by_column = Pattern.v "b i j, b j -> b i | j"
 
   let batch_shape x =
@@ -306,6 +307,24 @@ module Make (Mo : MOTION) = struct
     with
     | Invalid msg -> Error msg
 
+  (* The joints from the root to [link], in order. *)
+  let chain m link =
+    let rec go acc l =
+      if l <= 0 then acc else go (m.link_joint.(l) :: acc) m.link_parent.(l)
+    in
+    go [] link
+
+  let is_moving (jt : joint) =
+    match jt.kind with
+    | Fixed -> false
+    | Revolute _ | Prismatic _ -> true
+
+  (* Every moving joint, in coordinate order. *)
+  let moving m =
+    List.filter
+      (fun j -> is_moving m.joints.(j))
+      (List.init (Array.length m.joints) Fun.id)
+
   (* Inspection *)
 
   let dof m = m.dof
@@ -313,8 +332,29 @@ module Make (Mo : MOTION) = struct
   let joint_count m = Array.length m.joints
   let link_names m = Array.copy m.link_names
   let joint_names m = Array.map (fun j -> j.jname) m.joints
+
+  let moving_joint_names m =
+    moving m |> List.map (fun j -> m.joints.(j).jname) |> Array.of_list
+
   let kind_of_joint m j = m.joints.(j).kind
   let limits m j = m.joints.(j).lower, m.joints.(j).upper
+
+  let lower_limits m =
+    let vals = moving m |> List.map (fun j -> m.joints.(j).lower) |> Array.of_list in
+    Nx.create Mo.dtype [| Array.length vals |] vals
+
+  let upper_limits m =
+    let vals = moving m |> List.map (fun j -> m.joints.(j).upper) |> Array.of_list in
+    Nx.create Mo.dtype [| Array.length vals |] vals
+
+  let clamp m q =
+    if m.dof = 0
+    then q
+    else (
+      let lo = place (beside q) (lower_limits m) in
+      let hi = place (beside q) (upper_limits m) in
+      Nx.maximum lo (Nx.minimum hi q))
+
   let frame_names m = Array.map (fun (f : frame_rec) -> f.fname) m.frames
 
   let frame m name =
@@ -328,6 +368,13 @@ module Make (Mo : MOTION) = struct
            (match Array.to_list (frame_names m) with
             | [] -> "no frames"
             | names -> String.concat ", " (List.map (Printf.sprintf "%S") names)))
+
+  let ancestors m ~frame:fi =
+    chain m m.frames.(fi).flink
+    |> List.filter_map (fun j ->
+      let c = m.dof_index.(j) in
+      if c >= 0 then Some c else None)
+    |> Array.of_list
 
   (* Forward kinematics *)
 
@@ -351,6 +398,21 @@ module Make (Mo : MOTION) = struct
     stack ~axis:(Array.length batch) (Array.to_list motors)
 
   let take_link lm batch l = take_axis ~axis:(Array.length batch) (i64 l) lm
+
+  let joint_pose_list m lm batch q =
+    List.map
+      (fun j ->
+         let jt = m.joints.(j) in
+         Mo.mul (take_link lm batch jt.parent) (place (beside q) jt.origin))
+      (moving m)
+
+  let joint_poses m q =
+    let batch = batch_shape q in
+    if m.dof = 0
+    then zeros_at (beside q) Mo.dtype (Array.append batch [| 0; size |])
+    else (
+      let lm = link_motors m q in
+      stack ~axis:(Array.length batch) (joint_pose_list m lm batch q))
 
   let frame_motors m q =
     let batch = batch_shape q in
@@ -385,23 +447,41 @@ module Make (Mo : MOTION) = struct
 
   (* Differential kinematics *)
 
-  (* The joints from the root to [link], in order. *)
-  let chain m link =
-    let rec go acc l =
-      if l <= 0 then acc else go (m.link_joint.(l) :: acc) m.link_parent.(l)
-    in
-    go [] link
+  let world_screws m q =
+    let batch = batch_shape q in
+    let joints = moving m in
+    let n = List.length joints in
+    if n = 0
+    then zeros_at (beside q) Mo.dtype (Array.append batch [| 0; 6 |])
+    else (
+      let lm = link_motors m q in
+      let adjs =
+        List.map Mo.adjoint (joint_pose_list m lm batch q)
+        |> stack ~axis:(Array.length batch)
+        |> reshape [| prod batch; n; 6; 6 |]
+      in
+      let screws =
+        place (beside q) (stack ~axis:0 (List.map (fun j -> m.joints.(j).screw) joints))
+      in
+      let out = einsum by_screw_row [ adjs; screws ] in
+      reshape (Array.append batch [| n; 6 |]) out)
 
-  let is_moving (jt : joint) =
-    match jt.kind with
-    | Fixed -> false
-    | Revolute _ | Prismatic _ -> true
-
-  (* Every moving joint, in coordinate order. *)
-  let moving m =
-    List.filter
-      (fun j -> is_moving m.joints.(j))
-      (List.init (Array.length m.joints) Fun.id)
+  let world_generators m q =
+    let batch = batch_shape q in
+    let joints = moving m in
+    if joints = []
+    then zeros_at (beside q) Mo.dtype (Array.append batch [| 0; size |])
+    else (
+      let lm = link_motors m q in
+      let gens =
+        List.map2
+          (fun j w ->
+             let g = place (beside q) m.joints.(j).generator in
+             Mo.mul (Mo.mul w g) (Mo.inverse w))
+          joints
+          (joint_pose_list m lm batch q)
+      in
+      stack ~axis:(Array.length batch) gens)
 
   let frame_state m batch q fi =
     let lm = link_motors m q in

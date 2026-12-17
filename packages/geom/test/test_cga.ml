@@ -195,17 +195,32 @@ let test_point_pairs () =
   let a = p3 1. 0. 0.
   and b = p3 0. 1. 0. in
   let pair = C.point_pair a b in
-  (* A point pair is a direct 2-blade, so a null point is in the pair exactly
-     when its wedge with the pair vanishes. *)
-  equal_scalar ~msg:"the first point of a pair" 0. (C.norm (C.op a pair));
-  equal_scalar ~msg:"the second point of a pair" 0. (C.norm (C.op b pair));
-  greater
-    ~msg:"a point off the pair"
-    (float 1e-4)
-    ~than:0.
-    (item [] (C.norm (C.op (p3 1. 1. 0.) pair)));
+  on ~msg:"the first point of a pair is incident" a pair;
+  on ~msg:"the second point of a pair is incident" b pair;
+  off ~msg:"the midpoint is not incident on a pair" (p3 0.5 0.5 0.) pair;
+  off ~msg:"a collinear point outside is not incident" (p3 2. (-1.) 0.) pair;
+  off ~msg:"a non-collinear point is not incident" (p3 1. 1. 0.) pair;
+  let rec_a, rec_b = C.point_pair_points pair in
+  check_point ~msg:"point_pair_points recovers first endpoint" rec_a (1., 0., 0.);
+  check_point ~msg:"point_pair_points recovers second endpoint" rec_b (0., 1., 0.);
+  let scaled_a, scaled_b = C.point_pair_points Infix.(pair *$ 3.5) in
+  check_point ~msg:"point_pair_points is scale-invariant (first)" scaled_a (1., 0., 0.);
+  check_point ~msg:"point_pair_points is scale-invariant (second)" scaled_b (0., 1., 0.);
+  let flipped_a, flipped_b = C.point_pair_points (C.point_pair b a) in
+  check_point ~msg:"point_pair_points respects orientation (first)" flipped_a (0., 1., 0.);
+  check_point ~msg:"point_pair_points respects orientation (second)" flipped_b (1., 0., 0.);
+  let batch_pair =
+    C.point_pair
+      (C.point (create f32 [| 2; 3 |] [| 1.; 0.; 0.; -1.; 2.; 0.5 |]))
+      (C.point (create f32 [| 2; 3 |] [| 0.; 1.; 0.; 0.5; -1.; 1.5 |]))
+  in
+  let ba, bb = C.point_pair_points batch_pair in
+  equal ~msg:"batched point_pair_points shape" (array int) [| 2; 32 |] (C.shape ba);
+  equal_floats ~msg:"batched first endpoints" [| 1.; 0.; 0.; -1.; 2.; 0.5 |] (coords ba);
+  equal_floats ~msg:"batched second endpoints" [| 0.; 1.; 0.; 0.5; -1.; 1.5 |] (coords bb);
   equal_bool ~msg:"a point pair is round" true (C.is_round pair);
-  equal_scalar ~msg:"a degenerate pair vanishes" 0. (C.norm2 (C.point_pair a a))
+  equal_scalar ~msg:"a degenerate pair vanishes" 0. (C.norm2 (C.point_pair a a));
+  off ~msg:"a degenerate zero pair contains no points" a (C.point_pair a a)
 
 let test_lines () =
   let a = p3 1. 2. 3.
@@ -439,7 +454,17 @@ let test_device_set () =
     (C.sphere_of_point ~center:(on a) ~radius:(on (sc 2.)));
   same "a grade" (C.grade 2 (C.gp a b)) (C.grade 2 (C.gp (on a) (on b)));
   same "the dual" (C.dual a) (C.dual (on a));
-  same "the motor action" (C.apply_motor m a) (C.apply_motor (on m) (on a))
+  same "the motor action" (C.apply_motor m a) (C.apply_motor (on m) (on a));
+  let pair = C.point_pair a b in
+  let ha, hb = C.point_pair_points pair in
+  let da, db = C.point_pair_points (on pair) in
+  same "point_pair_points first" ha da;
+  same "point_pair_points second" hb db;
+  equal
+    ~msg:"incident on device set"
+    (array bool)
+    (to_array (C.incident a pair))
+    (to_array (Nx.place Nx.Host.on (C.incident (on a) (on pair))))
 
 let test_properties =
   group
@@ -485,12 +510,11 @@ let () =
            "round objects"
            [ test "spheres" test_spheres
            ; test "point pairs" test_point_pairs
-           ; xfail
-               ~reason:
-                 "Cga.incident uses X dot O; a point pair is a direct blade, so X dot P \
-                  is nonzero at its endpoints"
-               (test "incident on a point pair" (fun () ->
-                  on (p3 1. 0. 0.) (C.point_pair (p3 1. 0. 0.) (p3 0. 1. 0.))))
+           ; test "incident on a point pair" (fun () ->
+               let pair = C.point_pair (p3 1. 0. 0.) (p3 0. 1. 0.) in
+               on (p3 1. 0. 0.) pair;
+               on (p3 0. 1. 0.) pair;
+               off (p3 0.5 0.5 0.) pair)
            ; test "circles" test_circles
            ]
        ; group

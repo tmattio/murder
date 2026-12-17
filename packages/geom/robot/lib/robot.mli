@@ -236,12 +236,30 @@ module Make (Mo : MOTION) : sig
   (** [joint_names m] are the joint names, in model order. *)
   val joint_names : t -> string array
 
+  (** [moving_joint_names m] are the names of the {!dof} moving joints, in
+      coordinate ([q]) order. *)
+  val moving_joint_names : t -> string array
+
   (** [kind_of_joint m j] is the kind of joint [j]. *)
   val kind_of_joint : t -> int -> kind
 
   (** [limits m j] are the bounds of joint [j]'s coordinate, or
       [neg_infinity, infinity] when it has none. *)
   val limits : t -> int -> float * float
+
+  (** [lower_limits m] are the coordinate lower bounds of the {!dof} moving
+      joints, in coordinate order, of shape [[|dof|]] ([neg_infinity] where
+      unbounded). *)
+  val lower_limits : t -> Nx.host q
+
+  (** [upper_limits m] are the coordinate upper bounds of the {!dof} moving
+      joints, in coordinate order, of shape [[|dof|]] ([infinity] where
+      unbounded). *)
+  val upper_limits : t -> Nx.host q
+
+  (** [clamp m q] projects [q] (of shape [batch_shape @ [|dof|]]) onto the box
+      [[lower_limits m, upper_limits m]]. Unbounded coordinates are unchanged. *)
+  val clamp : t -> 'd q -> 'd q
 
   (** [frame_names m] are the frame names, indexed as the model indexes them. *)
   val frame_names : t -> string array
@@ -251,6 +269,11 @@ module Make (Mo : MOTION) : sig
       Raises [Invalid_argument] if the model has no such frame; the message
       lists the frames it has. *)
   val frame : t -> string -> frame
+
+  (** [ancestors m ~frame] are the moving-coordinate indices ([0 .. dof - 1]) on
+      the path from the root link to [frame], in topological root-to-frame
+      order. Coordinates on other branches of the kinematic tree are omitted. *)
+  val ancestors : t -> frame:frame -> int array
 
   (** [pp ppf m] prints the model: its links, joints, kinds, limits and
       frames. *)
@@ -273,6 +296,11 @@ module Make (Mo : MOTION) : sig
       the identity. *)
   val link_motors : t -> 'd q -> 'd motion
 
+  (** [joint_poses m q] are the world poses of the {!dof} moving joint frames
+      ([M_world_parent * origin], where each moving joint's own screw acts), in
+      coordinate order, of shape [batch_shape @ [|dof; 8|]]. *)
+  val joint_poses : t -> 'd q -> 'd motion
+
   (** [frame_motors m q] are the world poses of every frame, of shape
       [batch_shape @ [|frame_count; 8|]], in the order of {!frame_names}. *)
   val frame_motors : t -> 'd q -> 'd motion
@@ -288,6 +316,21 @@ module Make (Mo : MOTION) : sig
   val relative : t -> from:frame -> to_:frame -> 'd q -> 'd motion
 
   (** {2:differential Differential kinematics} *)
+
+  (** [world_screws m q] are the unit screws of the {!dof} moving joints carried
+      into the world frame ([Ad_(W_c(q)) g_c], referenced to the world origin),
+      in coordinate order, of shape [batch_shape @ [|dof; 6|]]. *)
+  val world_screws : t -> 'd q -> 'd twist
+
+  (** [world_generators m q] are the packed Lie-algebra bivectors
+      [W_c(q) G_c W_c(q)^(-1)] of the {!dof} moving joints in the world frame,
+      in coordinate order, of shape [batch_shape @ [|dof; 8|]]. For any frame
+      [f] and moving coordinate [c] in {!ancestors}[ m ~frame:f], column [c] of
+      {!motion_jacobian} is [(world_generators m q)_c * pose m ~frame:f q], and
+      in {!Geom.Cga} any object [O_f(q) = M_f(q) O_ref M_f(q)~] attached to [f]
+      satisfies [d O_f / d q_c = [B_c(q), O_f(q)]] with
+      [B_c(q) = Cga.of_motor (world_generators m q)_c]. *)
+  val world_generators : t -> 'd q -> 'd motion
 
   (** [motion_jacobian m ~frame:f q] is the derivative of the frame's motion
       with respect to the coordinates, of shape

@@ -41,7 +41,7 @@ let grade_of o =
          top := v;
          index := i))
     a;
-  Blade.grade (Blade.of_int !index)
+  Blade.grade (Blade.of_int (!index mod Cga.size))
 
 let blades_of_grade grade =
   Array.to_list (Blade.all Cga.n)
@@ -69,16 +69,63 @@ let swap_last_two x =
   in
   transpose ~axes x
 
+let first_unbatched o =
+  let bsz = prod (batch_shape o) in
+  slice [ I 0 ] (reshape [| bsz; Cga.size |] o)
+
 let normalize_object o =
-  if item [] (Cga.is_point o)
+  let sample = first_unbatched o in
+  if item [] (Cga.is_point sample)
   then Cga.normalize_point o
   else (
-    match grade_of o with
+    match grade_of sample with
     | 1 ->
-      if item [] (Cga.is_flat o) then Cga.normalize_plane o else Cga.normalize_sphere o
+      if item [] (Cga.is_flat sample)
+      then Cga.normalize_plane o
+      else Cga.normalize_sphere o
     | _ ->
-      let n = Cga.norm o in
+      let n = Cga.norm sample in
       if item [] n > 1e-6 then Cga.normalize o else o)
+
+let normalize_for_align o =
+  let sample = first_unbatched o in
+  if grade_of sample = 2 && item [] (Cga.norm2 sample) < -1e-7
+  then (
+    let y1, y2 = Cga.point_pair_points o in
+    Cga.point_pair y1 y2)
+  else normalize_object o
+
+let moved_object model ~frame ~reference q =
+  let batch = batch_shape q in
+  let ref_q =
+    broadcast_to (Array.append batch [| Cga.size |]) (place (beside q) reference)
+  in
+  Cga.apply_motor (R.pose model ~frame q) ref_q
+
+let moved_and_derivative model ~frame ~reference q =
+  let size = Cga.size in
+  let batch = batch_shape q in
+  let bsz = prod batch in
+  let dof = R.dof model in
+  let ref_q = broadcast_to (Array.append batch [| size |]) (place (beside q) reference) in
+  let motion = R.pose model ~frame q in
+  let dm = R.motion_jacobian model ~frame q in
+  let md = Cga.of_motor motion in
+  let rev_md = Cga.reverse md in
+  let moved = Cga.gp (Cga.gp md ref_q) rev_md in
+  let x3 = reshape [| bsz; 1; size |] ref_q in
+  let dm3 = reshape [| bsz; dof; size |] (Cga.of_motor (swap_last_two dm)) in
+  let md3 = reshape [| bsz; 1; size |] md in
+  let rev3 = reshape [| bsz; 1; size |] rev_md in
+  (* d/dq (M X M~) = dM X M~ + M X dM~: one column per coordinate. *)
+  let term1 = Cga.gp (Cga.gp dm3 x3) rev3 in
+  let term2 = Cga.gp md3 (Cga.gp x3 (Cga.reverse dm3)) in
+  moved, Infix.(term1 + term2)
+
+let pack_jacobian ~mask ~batch ~bsz ~dof ~dim de =
+  let rows = gather mask (reshape [| bsz * dof; Cga.size |] de) in
+  let rows = reshape [| bsz; dof; dim |] rows in
+  reshape (Array.append batch [| dim; dof |]) (transpose ~axes:[ 0; 2; 1 ] rows)
 
 (* {2 Pose tasks}
 
@@ -121,8 +168,9 @@ let primitive ?(normalize = true) model ~frame ~reference ~target =
       (fun q ->
         let batch = batch_shape q in
         let bsz = prod batch in
-        let moved = Cga.apply_motor (R.pose model ~frame q) reference in
-        let e = if moved_first then Cga.inner moved target else Cga.inner target moved in
+        let moved = moved_object model ~frame ~reference q in
+        let tgt = place (beside q) target in
+        let e = if moved_first then Cga.inner moved tgt else Cga.inner tgt moved in
         let rows = gather mask (reshape [| bsz; size |] e) in
         reshape (Array.append batch [| dim |]) rows)
   ; jacobian =
@@ -130,22 +178,164 @@ let primitive ?(normalize = true) model ~frame ~reference ~target =
         let batch = batch_shape q in
         let bsz = prod batch in
         let dof = R.dof model in
-        let motion = R.pose model ~frame q in
-        let dm = R.motion_jacobian model ~frame q in
-        let md = Cga.of_motor motion in
-        let rev_md = Cga.reverse md in
-        let x3 = reshape [| 1; 1; size |] reference in
-        let dm3 = reshape [| bsz; dof; size |] (Cga.of_motor (swap_last_two dm)) in
-        let md3 = reshape [| bsz; 1; size |] md in
-        let rev3 = reshape [| bsz; 1; size |] rev_md in
-        (* d/dq (M X M~) = dM X M~ + M X dM~: one column per coordinate. *)
-        let term1 = Cga.gp (Cga.gp dm3 x3) rev3 in
-        let term2 = Cga.gp md3 (Cga.gp x3 (Cga.reverse dm3)) in
-        let dy = Infix.(term1 + term2) in
-        let de = if moved_first then Cga.inner dy target else Cga.inner target dy in
-        let rows = gather mask (reshape [| bsz * dof; size |] de) in
-        let rows = reshape [| bsz; dof; dim |] rows in
-        reshape (Array.append batch [| dim; dof |]) (transpose ~axes:[ 0; 2; 1 ] rows))
+        let _, dy = moved_and_derivative model ~frame ~reference q in
+        let tgt =
+          let t =
+            broadcast_to (Array.append batch [| size |]) (place (beside q) target)
+          in
+          reshape [| bsz; 1; size |] t
+        in
+        let de = if moved_first then Cga.inner dy tgt else Cga.inner tgt dy in
+        pack_jacobian ~mask ~batch ~bsz ~dof ~dim de)
+  }
+
+let align ?(normalize = true) model ~frame ~reference ~target =
+  let grade_ref = grade_of reference
+  and grade_target = grade_of target in
+  if grade_ref <> grade_target
+  then
+    invalid_arg
+      (Printf.sprintf
+         "Task.align: reference has grade %d, target has grade %d"
+         grade_ref
+         grade_target);
+  let reference = if normalize then normalize_for_align reference else reference in
+  let target = if normalize then normalize_for_align target else target in
+  let blades = blades_of_grade grade_target in
+  let dim = Array.length blades in
+  let mask = mask_of blades in
+  { model
+  ; dim
+  ; label = Printf.sprintf "align (grade %d)" grade_target
+  ; residual =
+      (fun q ->
+        let batch = batch_shape q in
+        let bsz = prod batch in
+        let moved = moved_object model ~frame ~reference q in
+        let tgt =
+          broadcast_to (Array.append batch [| Cga.size |]) (place (beside q) target)
+        in
+        let rows = gather mask (reshape [| bsz; Cga.size |] Infix.(moved - tgt)) in
+        reshape (Array.append batch [| dim |]) rows)
+  ; jacobian =
+      (fun q ->
+        let batch = batch_shape q in
+        let bsz = prod batch in
+        let dof = R.dof model in
+        let _, dy = moved_and_derivative model ~frame ~reference q in
+        pack_jacobian ~mask ~batch ~bsz ~dof ~dim dy)
+  }
+
+let point_pair ?(normalize = true) ?point_a ?point_b model ~frame_a ~frame_b ~target =
+  let origin () = place (beside target) Cga.e0 in
+  let pa = Option.value point_a ~default:(origin ()) in
+  let pb = Option.value point_b ~default:(origin ()) in
+  let pa = if normalize then Cga.normalize_point pa else pa in
+  let pb = if normalize then Cga.normalize_point pb else pb in
+  let target =
+    if normalize
+    then (
+      let y1, y2 = Cga.point_pair_points target in
+      Cga.point_pair y1 y2)
+    else target
+  in
+  let blades = blades_of_grade 2 in
+  let dim = Array.length blades in
+  let mask = mask_of blades in
+  { model
+  ; dim
+  ; label = "point_pair"
+  ; residual =
+      (fun q ->
+        let batch = batch_shape q in
+        let bsz = prod batch in
+        let xa = moved_object model ~frame:frame_a ~reference:pa q in
+        let xb = moved_object model ~frame:frame_b ~reference:pb q in
+        let tgt =
+          broadcast_to (Array.append batch [| Cga.size |]) (place (beside q) target)
+        in
+        let diff = Infix.(Cga.op xa xb - tgt) in
+        let rows = gather mask (reshape [| bsz; Cga.size |] diff) in
+        reshape (Array.append batch [| dim |]) rows)
+  ; jacobian =
+      (fun q ->
+        let batch = batch_shape q in
+        let bsz = prod batch in
+        let dof = R.dof model in
+        let xa, dxa = moved_and_derivative model ~frame:frame_a ~reference:pa q in
+        let xb, dxb = moved_and_derivative model ~frame:frame_b ~reference:pb q in
+        let xa3 = reshape [| bsz; 1; Cga.size |] xa in
+        let xb3 = reshape [| bsz; 1; Cga.size |] xb in
+        let de = Infix.(Cga.op dxa xb3 + Cga.op xa3 dxb) in
+        pack_jacobian ~mask ~batch ~bsz ~dof ~dim de)
+  }
+
+let sphere_avoidance ?(margin = 0.) ?point model ~frame ~sphere =
+  let pt =
+    match point with
+    | Some p -> Cga.normalize_point p
+    | None -> place (beside sphere) Cga.e0
+  in
+  let s_norm = Cga.normalize_sphere sphere in
+  let s_safe =
+    if Float.equal margin 0.
+    then s_norm
+    else (
+      let center = Cga.sphere_center s_norm in
+      let r2 = Cga.sphere_radius2 s_norm in
+      let pos = greater_s r2 0. in
+      let r = where pos (Nx.sqrt (where pos r2 (ones_like r2))) (zeros_like r2) in
+      let radius = Infix.(r + Nx.scalar_like r margin) in
+      Cga.sphere_of_point ~center ~radius)
+  in
+  let scalar_mask = mask_of [| Blade.of_int 0 |] in
+  { model
+  ; dim = 1
+  ; label = "sphere_avoidance"
+  ; residual =
+      (fun q ->
+        let batch = batch_shape q in
+        let bsz = prod batch in
+        let x = moved_object model ~frame ~reference:pt q in
+        let s =
+          broadcast_to (Array.append batch [| Cga.size |]) (place (beside q) s_safe)
+        in
+        let u = gather scalar_mask (reshape [| bsz; Cga.size |] (Cga.inner x s)) in
+        let u = reshape (Array.append batch [| 1 |]) u in
+        Nx.maximum (zeros_like u) u)
+  ; jacobian =
+      (fun q ->
+        let batch = batch_shape q in
+        let bsz = prod batch in
+        let dof = R.dof model in
+        let x, dx = moved_and_derivative model ~frame ~reference:pt q in
+        let s_vec =
+          broadcast_to (Array.append batch [| Cga.size |]) (place (beside q) s_safe)
+        in
+        let u = gather scalar_mask (reshape [| bsz; Cga.size |] (Cga.inner x s_vec)) in
+        let active = greater_s (reshape (Array.append batch [| 1; 1 |]) u) 0. in
+        let s3 = reshape [| bsz; 1; Cga.size |] s_vec in
+        let du =
+          pack_jacobian ~mask:scalar_mask ~batch ~bsz ~dof ~dim:1 (Cga.inner dx s3)
+        in
+        where (broadcast_to (shape du) active) du (zeros_like du))
+  }
+
+let posture model ~target =
+  let dof = R.dof model in
+  let eye = Nx.eye float32 dof in
+  { model
+  ; dim = dof
+  ; label = "posture"
+  ; residual =
+      (fun q ->
+        let batch = batch_shape q in
+        let tgt = broadcast_to (Array.append batch [| dof |]) (place (beside q) target) in
+        Infix.(q - tgt))
+  ; jacobian =
+      (fun q ->
+        let batch = batch_shape q in
+        broadcast_to (Array.append batch [| dof; dof |]) (place (beside q) eye))
   }
 
 (* {2 Custom tasks} *)

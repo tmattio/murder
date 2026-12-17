@@ -302,6 +302,151 @@ let test_device_set () =
   equal ~msg:"the solution" (array float_exact) (arr host.q) (arr set.q);
   equal ~msg:"the residual" (array float_exact) (arr host.residual) (arr set.residual)
 
+let test_align_avoidance_posture_and_point_pair () =
+  (* 1. [Task.align] on two points gives a full-rank 5-residual and converges
+     quadratically in [Ik.solve]. *)
+  let q_goal = q_of [ 0.4; -0.5; 0.3; -0.6; 0.2; 0.4 ] in
+  let p_goal = tool_point q_goal in
+  let target_pt = Cga.point3 p_goal.(0) p_goal.(1) p_goal.(2) in
+  let align_pt =
+    T.align arm ~frame:tool ~reference:(Cga.point3 0. 0. 0.) ~target:target_pt
+  in
+  equal ~msg:"align point dim is 5" int 5 (T.dim align_pt);
+  equal_tensor
+    ~msg:"align vanishes at goal"
+    (zeros f32 [| 5 |])
+    (T.residual align_pt q_goal);
+  let q0 = q_of [ 0.1; -0.2; 0.1; -0.3; 0.0; 0.1 ] in
+  check_jacobian "align point" align_pt q0;
+  let solved_pt = Ik.solve ~max_iter:40 align_pt ~q:q0 in
+  equal ~msg:"align point converged" bool true (item [] solved_pt.converged);
+  equal_floats
+    ~msg:"align reached 3D point"
+    ~eps:1e-4
+    p_goal
+    (create f32 [| 3 |] (tool_point solved_pt.q));
+  raises_match
+    ~msg:"align rejects mismatched grades"
+    (Exn.invalid_arg ~sub:"grade")
+    (fun () ->
+       ignore
+         (T.align
+            arm
+            ~frame:tool
+            ~reference:(Cga.point3 0. 0. 0.)
+            ~target:(Cga.line (Cga.point3 0. 0. 0.) (Cga.point3 0. 0. 1.))));
+  (* 2. [Task.sphere_avoidance] is positive inside, zero outside, and pushes the
+     tool outside [radius + margin]. *)
+  let p0 = tool_point q0 in
+  let obs =
+    Cga.sphere
+      ~center:(create f32 [| 3 |] [| p0.(0) +. 0.03; p0.(1); p0.(2) |])
+      ~radius:(Nx.scalar f32 0.08)
+  in
+  let avoid = T.sphere_avoidance ~margin:0.02 arm ~frame:tool ~sphere:obs in
+  equal ~msg:"sphere_avoidance dim is 1" int 1 (T.dim avoid);
+  equal
+    ~msg:"positive inside safety shell"
+    bool
+    true
+    (item [ 0 ] (T.residual avoid q0) > 0.);
+  check_jacobian "sphere_avoidance inside" avoid q0;
+  let q_far = q_of [ -1.2; 0.8; -0.4; 0.5; 0.1; 0.2 ] in
+  equal_tensor
+    ~msg:"zero outside safety shell"
+    (zeros f32 [| 1 |])
+    (T.residual avoid q_far);
+  equal_tensor
+    ~msg:"zero Jacobian outside safety shell"
+    (zeros f32 [| 1; 6 |])
+    (T.jacobian avoid q_far);
+  (* 3. [Task.posture] has identity Jacobian and resolves redundancy when stacked. *)
+  let post = T.posture arm ~target:q_goal in
+  equal ~msg:"posture dim is dof" int 6 (T.dim post);
+  check_jacobian "posture" post q0;
+  let reg = T.stack [ align_pt; T.scale post 0.05 ] in
+  check_jacobian "stacked align + posture" reg q0;
+  (* 4. [Task.point_pair] across a two-branch Y-tree drives both fingertips to
+     their ordered endpoints via one outer-product residual. *)
+  let ytree =
+    match
+      R.create
+        ~links:[ "root"; "trunk"; "l1"; "l2"; "r1"; "r2" ]
+        ~joints:
+          [ { name = "trunk_z"
+            ; kind = R.Revolute (0., 0., 1.)
+            ; parent = "root"
+            ; child = "trunk"
+            ; origin = M.one
+            ; limits = None
+            }
+          ; { name = "l_y"
+            ; kind = R.Revolute (0., 1., 0.)
+            ; parent = "trunk"
+            ; child = "l1"
+            ; origin = M.translate3 0.1 0.08 0.
+            ; limits = None
+            }
+          ; { name = "l_z"
+            ; kind = R.Revolute (0., 0., 1.)
+            ; parent = "l1"
+            ; child = "l2"
+            ; origin = M.translate3 0.15 0. 0.
+            ; limits = None
+            }
+          ; { name = "r_y"
+            ; kind = R.Revolute (0., 1., 0.)
+            ; parent = "trunk"
+            ; child = "r1"
+            ; origin = M.translate3 0.1 (-0.08) 0.
+            ; limits = None
+            }
+          ; { name = "r_z"
+            ; kind = R.Revolute (0., 0., 1.)
+            ; parent = "r1"
+            ; child = "r2"
+            ; origin = M.translate3 0.15 0. 0.
+            ; limits = None
+            }
+          ]
+        ~frames:
+          [ { name = "tip_a"; link = "l2"; pose = M.translate3 0.12 0. 0. }
+          ; { name = "tip_b"; link = "r2"; pose = M.translate3 0.12 0. 0. }
+          ]
+        ()
+    with
+    | Ok t -> t
+    | Error msg -> failwith msg
+  in
+  let fa = R.frame ytree "tip_a"
+  and fb = R.frame ytree "tip_b" in
+  let q_pinch_goal = q_of [ 0.25; -0.35; -0.30; -0.25; 0.35 ] in
+  let ya = Cga.apply_motor (R.pose ytree ~frame:fa q_pinch_goal) Cga.e0 in
+  let yb = Cga.apply_motor (R.pose ytree ~frame:fb q_pinch_goal) Cga.e0 in
+  let target_pair = Infix.(Cga.point_pair ya yb *$ 2.7) in
+  let pp_task = T.point_pair ytree ~frame_a:fa ~frame_b:fb ~target:target_pair in
+  equal ~msg:"point_pair dim is 10" int 10 (T.dim pp_task);
+  equal_tensor
+    ~msg:"point_pair vanishes at goal even for scaled target blade"
+    (zeros f32 [| 10 |])
+    (T.residual pp_task q_pinch_goal);
+  let q_pinch_start = q_of [ 0.0; -0.1; 0.05; -0.1; -0.05 ] in
+  check_jacobian "two-branch point_pair" pp_task q_pinch_start;
+  let solved_pp = Ik.solve ~max_iter:60 pp_task ~q:q_pinch_start in
+  equal ~msg:"two-branch point_pair converged" bool true (item [] solved_pp.converged);
+  let xa_end = Cga.apply_motor (R.pose ytree ~frame:fa solved_pp.q) Cga.e0 in
+  let xb_end = Cga.apply_motor (R.pose ytree ~frame:fb solved_pp.q) Cga.e0 in
+  equal
+    ~msg:"tip_a reached first point"
+    bool
+    true
+    (item [] (Cga.distance xa_end ya) < 5e-4);
+  equal
+    ~msg:"tip_b reached second point"
+    bool
+    true
+    (item [] (Cga.distance xb_end yb) < 5e-4)
+
 let () =
   exit
     (run
@@ -314,6 +459,9 @@ let () =
            ; test "a point on a line" test_point_on_line
            ; test "a line through a point" test_line_through_point
            ; test "weights and stacking" test_weights_and_stack
+           ; test
+               "align, sphere avoidance, posture and two-branch point pairs"
+               test_align_avoidance_posture_and_point_pair
            ]
        ; group "batching" [ test "a batch of configurations" test_batching ]
        ; group "solver" [ test "limits, the step limit, and batches" test_solver ]
