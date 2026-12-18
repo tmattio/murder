@@ -534,3 +534,200 @@ let pp ppf (s : t) =
     (List.length s.contacts)
     (List.length s.forces)
     (List.length s.inertia)
+
+(* {1 JSON serialisation} *)
+
+let add_f buf v =
+  let x = if Float.is_finite v then v else 0.0 in
+  Stdlib.Buffer.add_string buf (Stdlib.Printf.sprintf "%.5g" x)
+
+let add_p3 buf (p : p3) =
+  Stdlib.Buffer.add_char buf '[';
+  add_f buf p.x;
+  Stdlib.Buffer.add_char buf ',';
+  add_f buf p.y;
+  Stdlib.Buffer.add_char buf ',';
+  add_f buf p.z;
+  Stdlib.Buffer.add_char buf ']'
+
+let add_colour buf (c : colour) =
+  Stdlib.Buffer.add_char buf '[';
+  add_f buf c.r;
+  Stdlib.Buffer.add_char buf ',';
+  add_f buf c.g;
+  Stdlib.Buffer.add_char buf ',';
+  add_f buf c.b;
+  Stdlib.Buffer.add_char buf ',';
+  add_f buf c.a;
+  Stdlib.Buffer.add_char buf ']'
+
+let add_json_str buf s =
+  Stdlib.Buffer.add_char buf '"';
+  String.iter s ~f:(function
+    | '"' -> Stdlib.Buffer.add_string buf "\\\""
+    | '\\' -> Stdlib.Buffer.add_string buf "\\\\"
+    | '\n' -> Stdlib.Buffer.add_string buf "\\n"
+    | '\r' -> Stdlib.Buffer.add_string buf "\\r"
+    | '\t' -> Stdlib.Buffer.add_string buf "\\t"
+    | c when Char.( < ) c ' ' ->
+      Stdlib.Buffer.add_string buf (Stdlib.Printf.sprintf "\\u%04x" (Char.to_int c))
+    | c -> Stdlib.Buffer.add_char buf c);
+  Stdlib.Buffer.add_char buf '"'
+
+let add_contact buf (c : contact) =
+  let col = depth_colour c.depth in
+  Stdlib.Buffer.add_string buf "{\"p\":";
+  add_p3 buf c.point;
+  Stdlib.Buffer.add_string buf ",\"n\":";
+  add_p3 buf c.normal;
+  Stdlib.Buffer.add_string buf ",\"tf\":";
+  add_p3 buf c.tangent_force;
+  Stdlib.Buffer.add_string buf ",\"d\":";
+  add_f buf c.depth;
+  Stdlib.Buffer.add_string buf ",\"f\":";
+  add_f buf c.force;
+  Stdlib.Buffer.add_string buf ",\"c\":";
+  add_colour buf col;
+  Stdlib.Buffer.add_char buf '}'
+
+let add_geom_meta buf (g : geom) =
+  Stdlib.Buffer.add_string buf "{\"name\":";
+  add_json_str buf g.name;
+  Stdlib.Buffer.add_string buf ",\"c\":";
+  add_colour buf g.colour;
+  (match g.shape with
+   | Sphere { radius; _ } ->
+     Stdlib.Buffer.add_string buf ",\"k\":\"sphere\",\"r\":";
+     add_f buf radius
+   | Capsule { radius; _ } ->
+     Stdlib.Buffer.add_string buf ",\"k\":\"capsule\",\"r\":";
+     add_f buf radius
+   | Cylinder { radius; half_height; _ } ->
+     Stdlib.Buffer.add_string buf ",\"k\":\"cylinder\",\"r\":";
+     add_f buf radius;
+     Stdlib.Buffer.add_string buf ",\"hh\":";
+     add_f buf half_height
+   | Box { half = hx, hy, hz; _ } ->
+     Stdlib.Buffer.add_string buf ",\"k\":\"box\",\"h\":[";
+     add_f buf hx;
+     Stdlib.Buffer.add_char buf ',';
+     add_f buf hy;
+     Stdlib.Buffer.add_char buf ',';
+     add_f buf hz;
+     Stdlib.Buffer.add_char buf ']'
+   | Ellipsoid { radii = rx, ry, rz; _ } ->
+     Stdlib.Buffer.add_string buf ",\"k\":\"ellipsoid\",\"h\":[";
+     add_f buf rx;
+     Stdlib.Buffer.add_char buf ',';
+     add_f buf ry;
+     Stdlib.Buffer.add_char buf ',';
+     add_f buf rz;
+     Stdlib.Buffer.add_char buf ']'
+   | Plane { half = hx, hy; _ } ->
+     Stdlib.Buffer.add_string buf ",\"k\":\"plane\",\"h\":[";
+     add_f buf hx;
+     Stdlib.Buffer.add_char buf ',';
+     add_f buf hy;
+     Stdlib.Buffer.add_char buf ']'
+   | Unsupported kind ->
+     Stdlib.Buffer.add_string buf ",\"k\":\"unsupported\",\"why\":";
+     add_json_str buf kind);
+  Stdlib.Buffer.add_char buf '}'
+
+let add_geom_pose buf (g : geom) =
+  match g.shape with
+  | Sphere { centre; _ } -> add_p3 buf centre
+  | Capsule { a; b; _ } ->
+    Stdlib.Buffer.add_char buf '[';
+    add_f buf a.x;
+    Stdlib.Buffer.add_char buf ',';
+    add_f buf a.y;
+    Stdlib.Buffer.add_char buf ',';
+    add_f buf a.z;
+    Stdlib.Buffer.add_char buf ',';
+    add_f buf b.x;
+    Stdlib.Buffer.add_char buf ',';
+    add_f buf b.y;
+    Stdlib.Buffer.add_char buf ',';
+    add_f buf b.z;
+    Stdlib.Buffer.add_char buf ']'
+  | Cylinder { centre; axis; _ } ->
+    Stdlib.Buffer.add_char buf '[';
+    add_f buf centre.x;
+    Stdlib.Buffer.add_char buf ',';
+    add_f buf centre.y;
+    Stdlib.Buffer.add_char buf ',';
+    add_f buf centre.z;
+    Stdlib.Buffer.add_char buf ',';
+    add_f buf axis.x;
+    Stdlib.Buffer.add_char buf ',';
+    add_f buf axis.y;
+    Stdlib.Buffer.add_char buf ',';
+    add_f buf axis.z;
+    Stdlib.Buffer.add_char buf ']'
+  | Box { centre; axes = ax, ay, az; _ } | Ellipsoid { centre; axes = ax, ay, az; _ } ->
+    Stdlib.Buffer.add_char buf '[';
+    List.iteri
+      [ centre.x
+      ; centre.y
+      ; centre.z
+      ; ax.x
+      ; ax.y
+      ; ax.z
+      ; ay.x
+      ; ay.y
+      ; ay.z
+      ; az.x
+      ; az.y
+      ; az.z
+      ]
+      ~f:(fun i v ->
+        if i > 0 then Stdlib.Buffer.add_char buf ',';
+        add_f buf v);
+    Stdlib.Buffer.add_char buf ']'
+  | Plane { normal; offset; _ } ->
+    Stdlib.Buffer.add_char buf '[';
+    add_f buf normal.x;
+    Stdlib.Buffer.add_char buf ',';
+    add_f buf normal.y;
+    Stdlib.Buffer.add_char buf ',';
+    add_f buf normal.z;
+    Stdlib.Buffer.add_char buf ',';
+    add_f buf offset;
+    Stdlib.Buffer.add_char buf ']'
+  | Unsupported _ -> Stdlib.Buffer.add_string buf "[]"
+
+let add_list buf xs ~f =
+  Stdlib.Buffer.add_char buf '[';
+  List.iteri xs ~f:(fun i x ->
+    if i > 0 then Stdlib.Buffer.add_char buf ',';
+    f buf x);
+  Stdlib.Buffer.add_char buf ']'
+
+let clip_to_json (frames : t list) =
+  let buf = Stdlib.Buffer.create 16384 in
+  match frames with
+  | [] ->
+    "{\"camera\":{\"eye\":[2,-2.8,1.6],\"target\":[0,0,0.5]},\"geoms\":[],\"frames\":[]}"
+  | first :: _ ->
+    let mid = Option.value (List.nth frames (List.length frames / 2)) ~default:first in
+    let eye, target = framing mid in
+    Stdlib.Buffer.add_string buf "{\"camera\":{\"eye\":";
+    add_p3 buf eye;
+    Stdlib.Buffer.add_string buf ",\"target\":";
+    add_p3 buf target;
+    Stdlib.Buffer.add_string buf "},\"geoms\":";
+    add_list buf first.geoms ~f:add_geom_meta;
+    Stdlib.Buffer.add_string buf ",\"frames\":";
+    add_list buf frames ~f:(fun b s ->
+      Stdlib.Buffer.add_string b "{\"t\":";
+      add_f b s.time;
+      Stdlib.Buffer.add_string b ",\"g\":";
+      add_list b s.geoms ~f:add_geom_pose;
+      Stdlib.Buffer.add_string b ",\"contacts\":";
+      add_list b s.contacts ~f:add_contact;
+      Stdlib.Buffer.add_char b '}');
+    Stdlib.Buffer.add_char buf '}';
+    Stdlib.Buffer.contents buf
+
+let to_json (s : t) = clip_to_json [ s ]

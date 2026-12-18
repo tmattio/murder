@@ -1,3 +1,4 @@
 (library
  (name mjc_viz)
- (libraries mjc base nx geom_viz hugin.gg unix))
+ (public_name mjc.viz)
+ (libraries mjc base nx geom.viz hugin.gg unix))

@@ -78,12 +78,13 @@ let support shape ~pos ~mat ~size ~dir =
     let radii = stack3 (size_k ~dir 0 size) (size_k ~dir 1 size) (size_k ~dir 2 size) in
     let scaled = Nx.mul local radii in
     let norm = ssqrt (dp scaled scaled) in
+    let tiny = if Nx.Dtype.bits (Nx.dtype norm) <= 32 then 1e-30 else 1e-300 in
     let degenerate = Nx.less norm (const_like norm 1e-15) in
     let unit =
       wsel
         degenerate
         (stack3 (const_like norm 1.0) (const_like norm 0.0) (const_like norm 0.0))
-        (sdiv scaled (Nx.maximum_s norm 1e-300))
+        (sdiv scaled (Nx.maximum_s norm tiny))
     in
     to_world ~pos ~mat (Nx.mul unit radii)
   | Cylinder ->
@@ -91,8 +92,9 @@ let support shape ~pos ~mat ~size ~dir =
     let lx = comp 0 local
     and ly = comp 1 local in
     let flat_sqr = Nx.add (Nx.mul lx lx) (Nx.mul ly ly) in
+    let tiny = if Nx.Dtype.bits (Nx.dtype flat_sqr) <= 32 then 1e-30 else 1e-300 in
     let flat = Nx.greater flat_sqr (const_like flat_sqr 1e-30) in
-    let scale = sdiv r (Nx.maximum_s (ssqrt flat_sqr) 1e-300) in
+    let scale = sdiv r (Nx.maximum_s (ssqrt flat_sqr) tiny) in
     let x = Nx.where flat (Nx.mul lx scale) (const_like flat_sqr 0.0)
     and y = Nx.where flat (Nx.mul ly scale) (const_like flat_sqr 0.0) in
     to_world ~pos ~mat (stack3 x y (along (size_k ~dir 1 size)))

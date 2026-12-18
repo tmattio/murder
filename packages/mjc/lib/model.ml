@@ -193,6 +193,7 @@ let nq (m : _ t) = m.topo.nq
 let nv (m : _ t) = m.topo.nv
 let nbody (m : _ t) = m.topo.nbody
 let ngeom (m : _ t) = m.topo.ngeom
+let nu (m : _ t) = m.topo.nu
 
 type shape_key =
   { dtype : string

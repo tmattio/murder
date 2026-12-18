@@ -129,6 +129,17 @@ let step_with (c : config) (m : ('s, 'a) Model.m) (d : ('s, 'a) Data.d) : ('s, '
   let h = if c.solve then step_matrix c m d else d.mass_matrix in
   advance_with ~topo:m.topo ~dt:c.dt ~solve:c.solve ~h d
 
+let step_state
+      (c : config)
+      ?qfrc_applied
+      (m : ('s, 'a) Model.m)
+      ~ctrl
+      (st : ('s, 'a) Data.State.s)
+  : ('s, 'a) Data.State.s * ('s, 'a) Data.d
+  =
+  let d = step_with c m (Data.State.to_data ~ctrl ?qfrc_applied m st) in
+  Data.State.of_data d, d
+
 (* [advance m d] advances [d] from a forward pass that has already run, which is
    what a caller comparing accelerations before and positions after wants. *)
 let advance (m : Nx.host Model.model) (d : Nx.host Data.data) =
@@ -146,13 +157,38 @@ type t =
   ; run : Nx.host Data.data -> Nx.host Data.data
   }
 
-let compile (m : ('s, 'a) Model.m) : t =
-  let c = config m in
-  { dt = c.dt
+let compile ?linear ?iters ?rows ?stop ?(substeps = 1) (m : ('s, 'a) Model.m) : t =
+  let n = Int.max 1 substeps in
+  let c = config ?linear ?iters ?rows ?stop m in
+  let ticks_h =
+    if n > 1 then Nx.arange Nx.int32 0 (n - 1) 1 else Nx.zeros Nx.int32 [| 0 |]
+  in
+  let step_n d0 =
+    if Int.equal n 1
+    then step_with c m d0
+    else (
+      let at = Nx.placement d0.Data.qpos in
+      let st_penult, () =
+        Rune.scan
+          (Data.State.ptree ())
+          Nx.Ptree.tensor
+          Nx.Ptree.unit
+          (fun st _ ->
+             let st', _ = step_state c ~qfrc_applied:d0.qfrc_applied m ~ctrl:d0.ctrl st in
+             st', ())
+          ~init:(Data.State.of_data d0)
+          (Nx.place at ticks_h)
+      in
+      step_with
+        c
+        m
+        (Data.State.to_data ~ctrl:d0.ctrl ~qfrc_applied:d0.qfrc_applied m st_penult))
+  in
+  { dt = Float.of_int n *. c.dt
   ; run =
       Rune.jit
         (Nx.Ptree.( @-> ) (Data.ptree ()) (Nx.Ptree.returns (Data.ptree ())))
-        (step_with c m)
+        step_n
   }
 
 let run (t : t) d = t.run d

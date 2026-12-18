@@ -56,10 +56,33 @@ val config_dt : config -> float
     parameter goes through, and it never reads one. *)
 val step_with : config -> ('s, 'a) Model.m -> ('s, 'a) Data.d -> ('s, 'a) Data.d
 
-(** [compile m] is [m]'s step, ready to run. The time step and the damping
-    test are read here, not per call, because a traced program may not read a
-    value from the data it is tracing. *)
-val compile : Nx.host Model.model -> t
+(** [step_state c ?qfrc_applied m ~ctrl st] advances the minimal dynamic carry
+    [st] by one physics step under control [ctrl] (and optional external
+    generalized force [qfrc_applied]), returning both the updated minimal state
+    and the full post-step {!Data.d} without carrying scratch buffers across
+    {!Rune.scan} or {!Rune.vmap} loops. *)
+val step_state
+  :  config
+  -> ?qfrc_applied:(float, 's, 'a) Nx.t
+  -> ('s, 'a) Model.m
+  -> ctrl:(float, 's, 'a) Nx.t
+  -> ('s, 'a) Data.State.s
+  -> ('s, 'a) Data.State.s * ('s, 'a) Data.d
+
+(** [compile ?linear ?iters ?rows ?stop ?substeps m] is [m]'s step, ready to
+    run. The time step and the damping test are read here, not per call,
+    because a traced program may not read a value from the data it is tracing.
+    [substeps] (default [1], clamped to at least [1]) composes that many
+    physics steps inside one compiled program; {!dt} reports the outer step
+    [substeps * config_dt c]. *)
+val compile
+  :  ?linear:Solver.linear
+  -> ?iters:int
+  -> ?rows:int
+  -> ?stop:float
+  -> ?substeps:int
+  -> Nx.host Model.model
+  -> t
 
 (** [run t d] is [d] one time step forward, through the compiled program. The
     first call traces and compiles, the later ones reuse it. *)

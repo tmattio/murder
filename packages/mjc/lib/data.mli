@@ -155,3 +155,38 @@ val validate : ('s, 'd) Model.m -> ('s, 'd) d -> (unit, string) result
 
 (** [pp] formats the state's counts and the time. *)
 val pp : Format.formatter -> Nx.host data -> unit
+
+(** {1:minimal_state Minimal dynamic carry} *)
+
+(** The minimal dynamic state carried across integration steps, without the 62
+    derived/scratch buffers that {!Forward.forward} overwrites at each step.
+    Carrying {!State.t} instead of the full {!Data.t} inside {!Rune.scan} and
+    {!Rune.vmap} rollouts cuts loop-carried state memory and host-device
+    transfers by ~80x. *)
+module State : sig
+  type ('a, 'd) t =
+    { time : 'a (** [[]], seconds. *)
+    ; qpos : 'a (** [[nq]], joint coordinates. *)
+    ; qvel : 'a (** [[nv]], joint velocities. *)
+    ; act : 'a (** [[na]], actuator activation states. *)
+    ; efc_force : 'a (** [[nefcmax]], constraint force warmstart. *)
+    }
+  [@@deriving ptree]
+
+  type ('s, 'd) s = ((float, 's, 'd) Nx.t, 'd) t
+  type 'd state = (Nx.Dtype.float64_elt, 'd) s
+  type 'd f32 = (Nx.Dtype.float32_elt, 'd) s
+  type host = Nx.host state
+
+  val ptree : unit -> (('s, 'd) s, 'd) Nx.Ptree.t
+  val place : 'e Nx.Placement.t -> ('s, 'd) s -> ('s, 'e) s
+  val cast : (float, 's2) Nx.dtype -> ('s, 'd) s -> ('s2, 'd) s
+  val of_data : ('s, 'd) d -> ('s, 'd) s
+
+  val to_data
+    :  ?ctrl:(float, 's, 'd) Nx.t
+    -> ?qfrc_applied:(float, 's, 'd) Nx.t
+    -> ('s, 'd) Model.m
+    -> ('s, 'd) s
+    -> ('s, 'd) d
+end

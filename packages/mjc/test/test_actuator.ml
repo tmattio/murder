@@ -90,7 +90,29 @@ let () =
   Stdlib.exit
   @@ run
        "mjc actuator"
-       [ test "transmission and force" test_forces
+       [ test "actuator count and multi-substep compile" (fun () ->
+           equal ~msg:"nu matches topology" int m.topo.nu (Mjc.Model.nu m);
+           let step1 = Mjc.Step.compile m
+           and step3 = Mjc.Step.compile ~substeps:3 m in
+           parity
+             ~tol:1e-12
+             ~name:"compiled outer dt"
+             [| 3. *. Mjc.Step.dt step1 |]
+             [| Mjc.Step.dt step3 |];
+           let d0 = Mjc.Data.create m in
+           let d_seq = Mjc.Step.run step1 (Mjc.Step.run step1 (Mjc.Step.run step1 d0))
+           and d_sub = Mjc.Step.run step3 d0 in
+           parity
+             ~tol:1e-12
+             ~name:"substeps qpos"
+             (Nx.to_array d_seq.Mjc.Data.qpos)
+             (Nx.to_array d_sub.Mjc.Data.qpos);
+           parity
+             ~tol:1e-12
+             ~name:"substeps qvel"
+             (Nx.to_array d_seq.Mjc.Data.qvel)
+             (Nx.to_array d_sub.Mjc.Data.qvel))
+       ; test "transmission and force" test_forces
        ; test "activation dynamics" test_act_dynamics
        ; test "activation trajectory" (fun () ->
            let t = fixture_traj name in

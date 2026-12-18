@@ -76,10 +76,11 @@ let cholesky_unblocked a =
       then col a j
       else Nx.sub (col a j) (dot ~x:(cols !l 0 j) ~r:(pick (row !l j) (R (0, j))))
     in
+    let tiny = if Nx.Dtype.bits (Nx.dtype a) <= 32 then 1e-30 else 1e-300 in
     let diagonal =
       Nx.maximum
         (Nx.sqrt (Nx.maximum (pick pivot (I j)) (Nx.scalar_at at (Nx.dtype a) 0.0)))
-        (Nx.scalar_at at (Nx.dtype a) 1e-300)
+        (Nx.scalar_at at (Nx.dtype a) tiny)
     in
     (* [diagonal] is one value per batch: a scalar when unbatched. Broadcast it
        along the row axis so the division is elementwise. *)

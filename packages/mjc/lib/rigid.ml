@@ -53,15 +53,16 @@ let quat_conj q =
    it — a squared norm below [1e-200] is a vector shorter than [1e-100], which
    no geometry in a model has — and large enough that its derivative,
    [1 / (2 sqrt floor)] = [5e99], does not overflow a float64. *)
-let sqrt_floor = 1e-200
-let safe_sqrt x = Nx.sqrt (Nx.maximum_s x sqrt_floor)
+let sqrt_floor_of x = if Nx.Dtype.bits (Nx.dtype x) <= 32 then 1e-30 else 1e-200
+let safe_sqrt x = Nx.sqrt (Nx.maximum_s x (sqrt_floor_of x))
 
 (* The same root, with the value it would have had: exactly zero at zero, and a
    finite derivative there. The floor's root is multiplied out by a mask, which
    keeps the value exact and passes no cotangent to it. *)
 let safe_sqrt_exact x =
-  let s = safe_sqrt x in
-  let at_zero = Nx.less_s x sqrt_floor in
+  let floor = sqrt_floor_of x in
+  let s = Nx.sqrt (Nx.maximum_s x floor) in
+  let at_zero = Nx.less_s x floor in
   Nx.mul s (Nx.where at_zero (Nx.zeros_like x) (Nx.ones_like x))
 
 let norm_along_1 x = safe_sqrt_exact (Nx.sum ~axes:[ 1 ] (Nx.mul x x))

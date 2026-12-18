@@ -33,8 +33,13 @@ type linear =
    number of iterations: exact in [n] steps, and a compiled program cannot
    test for convergence anyway. [min_val] keeps a zero right-hand side from
    dividing by zero. *)
+let is_f32 x = Nx.Dtype.bits (Nx.dtype x) <= 32
+let tiny_of x = if is_f32 x then 1e-30 else 1e-300
+let big_of x = if is_f32 x then 1e30 else 1e300
+let slack_of x = if is_f32 x then 1e-6 else 1e-12
+
 let cg ~iters a b =
-  let min_val = 1e-300 in
+  let min_val = tiny_of b in
   let x = ref (Nx.zeros_like b) in
   let r = ref b in
   let p = ref b in
@@ -95,13 +100,10 @@ let rows_ptree () = Nx.Ptree.instantiate (module Rows_desc)
    which at a converged solve is the same thing, and at an unconverged one is
    the very thing that would make the derivative depend on the budget. *)
 let free_at (r : ('s, 'a) rows) (lambda : ('s, 'a) f) =
-  let big = 1e300 in
-  let one = Nx.ones_like lambda in
-  let at_hi = Nx.greater_equal lambda (Nx.sub r.hi (Nx.mul_s (Nx.abs r.hi) 1e-12)) in
-  let at_lo = Nx.less_equal lambda (Nx.add r.lo (Nx.mul_s (Nx.abs r.lo) 1e-12)) in
+  let slk = slack_of lambda in
+  let at_hi = Nx.greater_equal lambda (Nx.sub r.hi (Nx.mul_s (Nx.abs r.hi) slk)) in
+  let at_lo = Nx.less_equal lambda (Nx.add r.lo (Nx.mul_s (Nx.abs r.lo) slk)) in
   let at_bound = Nx.logical_and (Nx.less_s r.bilateral 0.5) (Nx.logical_or at_hi at_lo) in
-  ignore big;
-  ignore one;
   Nx.mul r.mask (Nx.where at_bound (Nx.zeros_like lambda) (Nx.ones_like lambda))
 
 (* The matrix the free block solves, kept square and positive definite by an
@@ -174,7 +176,11 @@ let iterate
   let zero = Nx.zeros_like rows_idx in
   let mask = Nx.greater_s r.mask 0.5 in
   let bilateral = Nx.greater_s r.bilateral 0.5 in
-  let slack x bound = Nx.mul_s (Nx.abs bound) (x *. 1e-12) in
+  let slk = slack_of r.a in
+  let stop_eff =
+    if is_f32 r.a && Float.( > ) stop 0.0 then Float.max stop 2e-6 else stop
+  in
+  let slack x bound = Nx.mul_s (Nx.abs bound) (x *. slk) in
   let lambda = ref (Nx.where mask r.lambda0 zero) in
   if boxed
   then (
@@ -208,7 +214,7 @@ let iterate
     (* The scale the residual is measured against: the driving term, which is
        the constraint-space acceleration the rows are asked to supply. Adding
        one keeps an unloaded problem's threshold absolute rather than zero. *)
-    let threshold = Nx.mul_s (Nx.add_s (Nx.max (Nx.abs r.b)) 1.0) stop in
+    let threshold = Nx.mul_s (Nx.add_s (Nx.max (Nx.abs r.b)) 1.0) stop_eff in
     let round (lambda, free, idx, done_) =
       (* The working set this round starts from. *)
       let grad = Nx.add (Nx.matmul r.a lambda) r.b in
@@ -279,7 +285,7 @@ let iterate
         Nx.where bilateral candidate (Nx.minimum (Nx.maximum candidate r.lo) r.hi)
       in
       let lambda' = Nx.where (Nx.less (cost candidate) (cost lambda)) candidate lambda in
-      let blocked = Nx.logical_and cross (Nx.less_equal ratio (Nx.add_s alpha 1e-12)) in
+      let blocked = Nx.logical_and cross (Nx.less_equal ratio (Nx.add_s alpha slk)) in
       let free' = as_float (Nx.logical_and free_start (Nx.logical_not blocked)) in
       (* The KKT test, on the set a rebuild would take rather than on the one
          this round works with: [rebuilt] is a function of [lambda] alone, so a
@@ -417,18 +423,20 @@ let forward
   let head = List.init lead ~f:(fun _ -> A) in
   let take1 x = Nx.slice (head @ [ R (0, nb) ]) x in
   let take2 x = Nx.slice (head @ [ R (0, nb); A ]) x in
-  Nx.check
-    Nx.Ptree.unit
-    (Nx.less_equal d.nefc (Nx.scalar_at at Nx.int32 (Stdlib.Int32.of_int nb)))
-    ()
-    (fun _ () ->
-       Stdlib.invalid_arg
-         (Printf.sprintf
-            "Solver.forward: this step needs more than the %d rows it was compiled for \
-             (nefcmax is %d). Raise the row budget, or the model's nefcmax if that is \
-             what is short."
-            nb
-            t.nefcmax));
+  if not (is_f32 d.qpos)
+  then
+    Nx.check
+      Nx.Ptree.unit
+      (Nx.less_equal d.nefc (Nx.scalar_at at Nx.int32 (Stdlib.Int32.of_int nb)))
+      ()
+      (fun _ () ->
+         Stdlib.invalid_arg
+           (Printf.sprintf
+              "Solver.forward: this step needs more than the %d rows it was compiled for \
+               (nefcmax is %d). Raise the row budget, or the model's nefcmax if that is \
+               what is short."
+              nb
+              t.nefcmax));
   let dt = Nx.dtype d.qpos in
   let rows_idx = Nx.arange_f_at at dt 0.0 (Float.of_int nb) 1.0 in
   let mask = Nx.less rows_idx (Nx.cast dt d.nefc) in
@@ -457,7 +465,7 @@ let forward
   (* The rows are the multipliers of a convex quadratic with bounds: equality
      rows are free, limit rows are non-negative, friction rows sit in
      [-loss, +loss]. *)
-  let big = 1e300 in
+  let big = big_of rows_idx in
   let hi = Nx.where friction floss (Nx.full_like rows_idx big) in
   let lo =
     Nx.where

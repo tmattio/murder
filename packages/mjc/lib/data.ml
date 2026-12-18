@@ -268,3 +268,59 @@ let pp ppf (d : host) =
     d.qpos
     pp_vec
     d.qvel
+
+module State = struct
+  type ('a, 'd) t =
+    { time : 'a
+    ; qpos : 'a
+    ; qvel : 'a
+    ; act : 'a
+    ; efc_force : 'a
+    }
+  [@@deriving ptree]
+
+  type ('s, 'd) s = ((float, 's, 'd) Nx.t, 'd) t
+  type 'd state = (Nx.Dtype.float64_elt, 'd) s
+  type 'd f32 = (Nx.Dtype.float32_elt, 'd) s
+  type host = Nx.host state
+  type ('a, 'd) s_desc = ('a, 'd) t
+
+  module S_desc = struct
+    type ('a, 'd) t = ('a, 'd) s_desc
+
+    let walk = walk
+  end
+
+  let ptree () = Nx.Ptree.instantiate (module S_desc)
+
+  let place
+    : type s e d.
+      e Nx.Placement.t -> ((float, s, d) Nx.t, d) t -> ((float, s, e) Nx.t, e) t
+    =
+    fun p x -> Nx.Ptree.place (module S_desc) p x
+
+  let cast : type s1 s2 d. (float, s2) Nx.dtype -> (s1, d) s -> (s2, d) s =
+    fun dt st ->
+    { time = Nx.cast dt st.time
+    ; qpos = Nx.cast dt st.qpos
+    ; qvel = Nx.cast dt st.qvel
+    ; act = Nx.cast dt st.act
+    ; efc_force = Nx.cast dt st.efc_force
+    }
+
+  let of_data (d : ('s, 'd) d) : ('s, 'd) s =
+    { time = d.time; qpos = d.qpos; qvel = d.qvel; act = d.act; efc_force = d.efc_force }
+
+  let to_data ?ctrl ?qfrc_applied (m : ('s, 'd) Model.m) (st : ('s, 'd) s) : ('s, 'd) d =
+    let at = Nx.placement st.qpos in
+    let base = create_at at m in
+    { base with
+      time = st.time
+    ; qpos = st.qpos
+    ; qvel = st.qvel
+    ; act = st.act
+    ; efc_force = st.efc_force
+    ; ctrl = Option.value ctrl ~default:base.ctrl
+    ; qfrc_applied = Option.value qfrc_applied ~default:base.qfrc_applied
+    }
+end

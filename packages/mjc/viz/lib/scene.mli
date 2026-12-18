@@ -247,3 +247,16 @@ val depth_colour : float -> colour
 
 (** [pp] formats a summary: the time, the geom and contact counts. *)
 val pp : Format.formatter -> t -> unit
+
+(** {1:json JSON serialisation} *)
+
+(** [to_json s] encodes [s] as a self-contained RFC 8259 JSON object carrying
+    the scene's time, framing camera, world-space geom primitives and contact
+    markers (with penetration depth, normal and tangential forces, and
+    {!depth_colour}). Non-finite floats encode as [0]. *)
+val to_json : t -> string
+
+(** [clip_to_json frames] encodes a time-ordered trajectory of scenes once for
+    static geom metadata and compactly per frame for poses and contacts, ready
+    for browser playback. An empty list produces an empty clip object. *)
+val clip_to_json : t list -> string

@@ -137,10 +137,65 @@ let test_cast_keeps_the_model () =
   if not (String.equal (name_of d32.Data.qpos) "float32")
   then fail "mjc dtype: the stepped state is not float32"
 
+let test_step_state_jitted_rollout () =
+  let m = Support.model "hopper" in
+  let m32 = Model.cast f32 m in
+  let c = Step.config ~linear:`Batched ~rows:20 ~iters:3 m32 in
+  let _, qpos, qvel = trajectory "hopper" in
+  let d0 =
+    { (Data.create m32) with qpos = Nx.cast f32 qpos.(5); qvel = Nx.cast f32 qvel.(5) }
+  in
+  let u_seq = Nx.full f32 [| 4; 2; Model.nu m32 |] 0.25 in
+  (* Reference: 4 sequential step_with calls on lane 0 *)
+  let d_ref = ref { d0 with ctrl = Nx.full f32 [| Model.nu m32 |] 0.25 } in
+  for _ = 1 to 4 do
+    d_ref := Step.step_with c m32 !d_ref
+  done;
+  (* Jitted Rune.scan + Rune.vmap over minimal Data.State carry *)
+  let st0_b =
+    let st0 = Data.State.of_data d0 in
+    Nx.Ptree.map
+      (Data.State.ptree ())
+      (fun _ x ->
+         Nx.concatenate ~axis:0 [ Nx.unsqueeze ~axes:[ 0 ] x; Nx.unsqueeze ~axes:[ 0 ] x ])
+      st0
+  in
+  let spt = Data.State.ptree () in
+  let jit_roll =
+    Rune.jit
+      Nx.Ptree.(pair spt tensor @-> returns spt)
+      (fun (st_init, us) ->
+         let st_fin, () =
+           Rune.scan
+             spt
+             Nx.Ptree.tensor
+             Nx.Ptree.unit
+             (fun st_b u_b ->
+                let st_next =
+                  Rune.vmap
+                    Nx.Ptree.(pair spt tensor @-> returns spt)
+                    (fun (st, ctrl) -> fst (Step.step_state c m32 ~ctrl st))
+                    (st_b, u_b)
+                in
+                st_next, ())
+             ~init:st_init
+             us
+         in
+         st_fin)
+  in
+  let st_out = jit_roll (st0_b, u_seq) in
+  let qpos_l0 = Nx.slice [ Nx.I 0 ] st_out.qpos
+  and qvel_l0 = Nx.slice [ Nx.I 0 ] st_out.qvel in
+  if
+    Float.( > ) (max_abs qpos_l0 !d_ref.Data.qpos) 1e-6
+    || Float.( > ) (max_abs qvel_l0 !d_ref.Data.qvel) 1e-6
+  then fail "mjc dtype: jitted float32 Step.step_state scan+vmap diverged from step_with"
+
 let () =
   Stdlib.exit
     (run
        "mjc dtype"
        [ test "float32 tracks float64 at 1e-4" test_float32_tracks_float64
        ; test "casting keeps the model, and the state" test_cast_keeps_the_model
+       ; test "jitted float32 step_state scan+vmap parity" test_step_state_jitted_rollout
        ])

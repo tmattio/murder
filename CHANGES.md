@@ -31,6 +31,11 @@ changes do not need an entry.
 
 ### mjc
 
+- Public library exports (`mjc` and `mjc.viz`), actuator count accessor
+  `Mjc.Model.nu`, solver/substep options on `Mjc.Step.compile`
+  (`?linear`, `?iters`, `?rows`, `?stop`, `?substeps`), and JSON scene /
+  trajectory-clip serialisers `Mjc_viz.Scene.to_json` and
+  `Mjc_viz.Scene.clip_to_json`.
 - New package: a differentiable physics engine on Nx and Rune, private until its
   API settles. What it does, and what it was measured against:
 

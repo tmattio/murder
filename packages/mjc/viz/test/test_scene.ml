@@ -122,6 +122,35 @@ let test_all_geom_types () =
   List.iter [ "plane"; "sphere"; "capsule"; "box" ] ~f:(fun k ->
     equal ~msg:("has " ^ k) bool true (Hashtbl.mem seen k))
 
+let test_json_clip () =
+  let m, d0 = state "blocks" in
+  let d1 = Mjc.Step.step m d0 in
+  let s0 = S.of_state ~contacts:true m d0
+  and s1 = S.of_state ~contacts:true m d1 in
+  let single = S.to_json s0
+  and clip = S.clip_to_json [ s0; s1 ] in
+  equal ~msg:"starts with object" bool true (String.is_prefix clip ~prefix:"{\"camera\":");
+  equal
+    ~msg:"has geoms meta"
+    bool
+    true
+    (String.is_substring clip ~substring:"\"geoms\":[");
+  equal
+    ~msg:"has contacts"
+    bool
+    true
+    (String.is_substring clip ~substring:"\"contacts\":[{\"p\":");
+  equal
+    ~msg:"two-frame clip longer than single"
+    bool
+    true
+    (Int.( > ) (String.length clip) (String.length single));
+  equal
+    ~msg:"empty clip is valid json"
+    bool
+    true
+    (String.is_substring (S.clip_to_json []) ~substring:"\"frames\":[]")
+
 let () =
   Stdlib.exit
     (run
@@ -132,4 +161,5 @@ let () =
        ; test "contacts and forces" test_contacts
        ; test "png is deterministic" test_png
        ; test "every geom type" test_all_geom_types
+       ; test "json scene and trajectory clip" test_json_clip
        ])

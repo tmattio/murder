@@ -157,6 +157,9 @@ val nbody : _ t -> int
 (** [ngeom m] is the number of geoms. *)
 val ngeom : _ t -> int
 
+(** [nu m] is the number of actuators. *)
+val nu : _ t -> int
+
 (** {1:checks Checks} *)
 
 (** [validate m] is [Ok ()] when the topology is valid and every parameter

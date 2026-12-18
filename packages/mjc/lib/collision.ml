@@ -224,9 +224,10 @@ let sdiv v s = Nx.div v (align v s)
 let wsel c a b = Nx.where (align a c) a b
 let ssqrt = Rigid.safe_sqrt_exact
 let len v = ssqrt (dp v v)
+let tiny_of x = if Nx.Dtype.bits (Nx.dtype x) <= 32 then 1e-30 else 1e-300
 
 (* The same length, clamped away from zero for a division. *)
-let len_clamped v = Nx.maximum_s (len v) 1e-300
+let len_clamped v = Nx.maximum_s (len v) (tiny_of v)
 
 (* The two z axes coincide, so no direction is defined: MuJoCo takes their
    cross product and falls back to x when even that is zero. *)
@@ -374,7 +375,7 @@ let plane_cylinder ~pos1 ~normal ~pos2 ~mat2 ~r2 ~l2 ~slot =
     wsel
       parallel
       (smul (Nx.slice [ A; A; I 0 ] mat2) r2)
-      (smul vec (Nx.div r2 (Nx.maximum_s len_sqr 1e-300 |> Nx.sqrt)))
+      (smul vec (Nx.div r2 (Nx.maximum_s len_sqr (tiny_of len_sqr) |> Nx.sqrt)))
   in
   let prjvec = dp radial normal in
   let axis = smul axis l2 in
@@ -415,7 +416,7 @@ let sphere_box ~pos1 ~r1 ~pos2 ~mat2 ~half =
   let clamped = Nx.minimum (Nx.maximum centre (Nx.neg half)) half in
   let towards = Nx.sub clamped centre in
   let away = len towards in
-  let touch = Nx.maximum_s away 1e-300 in
+  let touch = Nx.maximum_s away (tiny_of away) in
   let direction = sdiv towards touch in
   let deepest = Nx.add centre (smul direction r1) in
   let outside_pos = Nx.mul_s (Nx.add clamped deepest) 0.5 in
@@ -476,7 +477,7 @@ let capsule_capsule ~pos1 ~axis1 ~r1 ~l1 ~pos2 ~axis2 ~r2 ~l2 ~slot =
   let cross = Nx.cross ab cd in
   let det = dp cross cross in
   let parallel = Nx.less_equal det (Nx.mul (Nx.mul dot1 dot2) (const_like det 1e-8)) in
-  let s = clip (Nx.div (dp cross (Nx.cross cd ca)) (Nx.maximum_s det 1e-300)) in
+  let s = clip (Nx.div (dp cross (Nx.cross cd ca)) (Nx.maximum_s det (tiny_of det))) in
   let t = Nx.div (Nx.add (Nx.mul dot5 s) dot3) dot2 in
   (* [clampSeg]: slide to an endpoint when the projection leaves the segment. *)
   let seg s_ t_ =

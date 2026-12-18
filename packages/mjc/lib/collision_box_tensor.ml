@@ -208,8 +208,9 @@ let sat (b : ('s, 'a) batch) =
     in
     Nx.reshape [| n_of b; 3 |] (Nx.take_along_axis ~axis:1 idx edge_axes)
   in
+  let edge_tiny = if Nx.Dtype.bits (Nx.dtype edge_axis) <= 32 then 1e-30 else 1e-300 in
   let edge_norm =
-    Nx.maximum_s (Nx.sqrt (Nx.sum ~axes:[ 1 ] (Nx.mul edge_axis edge_axis))) 1e-300
+    Nx.maximum_s (Nx.sqrt (Nx.sum ~axes:[ 1 ] (Nx.mul edge_axis edge_axis))) edge_tiny
   in
   let edge_axis = Nx.div edge_axis (Nx.reshape [| n_of b; 1 |] edge_norm) in
   (* |axis . face normal|: the normal of the winning face, in box 1's frame, is
@@ -575,8 +576,9 @@ let one_case (b : ('s, 'a) batch) (fr : ('s, 'a) frame) (margin : _ Nx.t) ref1 a
     let dp = Nx.sub (Nx.mul_s p.(coord) s) lim
     and dq = Nx.sub (Nx.mul_s q.(coord) s) lim in
     let denom = Nx.sub dp dq in
+    let dtiny = if Nx.Dtype.bits (Nx.dtype denom) <= 32 then 1e-30 else 1e-300 in
     let t =
-      Nx.where (Nx.less_s (Nx.abs denom) 1e-300) (Nx.zeros_like denom) (Nx.div dp denom)
+      Nx.where (Nx.less_s (Nx.abs denom) dtiny) (Nx.zeros_like denom) (Nx.div dp denom)
     in
     let cross =
       Nx.where
@@ -616,7 +618,7 @@ let one_case (b : ('s, 'a) batch) (fr : ('s, 'a) frame) (margin : _ Nx.t) ref1 a
     let dz = Nx.sub z centre.(2) in
     let pu = Nx.add (Nx.add (Nx.mul u.(0) dz0x) (Nx.mul u.(1) dz0y)) (Nx.mul u.(2) dz)
     and pv = Nx.add (Nx.add (Nx.mul v.(0) dz0x) (Nx.mul v.(1) dz0y)) (Nx.mul v.(2) dz) in
-    let slack = 1e-12 in
+    let slack = if Nx.Dtype.bits (Nx.dtype pu) <= 32 then 1e-6 else 1e-12 in
     let covered =
       Nx.logical_and
         (Nx.less_equal (Nx.abs pu) (Nx.add s_bu (Nx.mul_s (Nx.abs s_bu) slack)))
@@ -641,7 +643,8 @@ let one_case (b : ('s, 'a) batch) (fr : ('s, 'a) frame) (margin : _ Nx.t) ref1 a
   (* a crossing lies *on* its own side plane, and rounding can put it a few
      ulps outside, which the C never notices because it does not re-test a
      vertex against the plane that made it: guard the boundary *)
-  let slack = Nx.mul_s (Nx.add lim_ax lim_ay) 1e-12 in
+  let slk = if Nx.Dtype.bits (Nx.dtype lim_ax) <= 32 then 1e-6 else 1e-12 in
+  let slack = Nx.mul_s (Nx.add lim_ax lim_ay) slk in
   let lim_ax2 = Nx.reshape [| n; 1 |] (Nx.add lim_ax slack)
   and lim_ay2 = Nx.reshape [| n; 1 |] (Nx.add lim_ay slack)
   and margin2 = Nx.reshape [| n; 1 |] margin in
