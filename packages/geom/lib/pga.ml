@@ -168,4 +168,5 @@ let of_motor m =
   let out = Infix.(m2 *@ place (beside m2) motor_embedding) in
   reshape (Array.append batch [| 16 |]) out
 
-let apply_motor m x = A.sandwich (of_motor m) x
+let action = Motor_action.tables (module A) motor_embedding
+let apply_motor m x = Motor_action.apply action m x

@@ -103,24 +103,22 @@ let moved_object model ~frame ~reference q =
   Cga.apply_motor (R.pose model ~frame q) ref_q
 
 let moved_and_derivative model ~frame ~reference q =
-  let size = Cga.size in
   let batch = batch_shape q in
   let bsz = prod batch in
   let dof = R.dof model in
-  let ref_q = broadcast_to (Array.append batch [| size |]) (place (beside q) reference) in
+  let ref_q =
+    broadcast_to (Array.append batch [| Cga.size |]) (place (beside q) reference)
+  in
   let motion = R.pose model ~frame q in
-  let dm = R.motion_jacobian model ~frame q in
-  let md = Cga.of_motor motion in
-  let rev_md = Cga.reverse md in
-  let moved = Cga.gp (Cga.gp md ref_q) rev_md in
-  let x3 = reshape [| bsz; 1; size |] ref_q in
-  let dm3 = reshape [| bsz; dof; size |] (Cga.of_motor (swap_last_two dm)) in
-  let md3 = reshape [| bsz; 1; size |] md in
-  let rev3 = reshape [| bsz; 1; size |] rev_md in
-  (* d/dq (M X M~) = dM X M~ + M X dM~: one column per coordinate. *)
-  let term1 = Cga.gp (Cga.gp dm3 x3) rev3 in
-  let term2 = Cga.gp md3 (Cga.gp x3 (Cga.reverse dm3)) in
-  moved, Infix.(term1 + term2)
+  let m = reshape [| bsz; 1; 8 |] motion in
+  let dm = reshape [| bsz; dof; 8 |] (swap_last_two (R.motion_jacobian model ~frame q)) in
+  let x = reshape [| bsz; 1; Cga.size |] ref_q in
+  (* d/dq (M X M~) = dM X M~ + M X dM~: one column per coordinate. The action is
+     quadratic in the motor, so this is exactly half the difference of the actions
+     of [M + dM] and [M - dM]. *)
+  let ahead = Cga.apply_motor Infix.(m + dm) x
+  and behind = Cga.apply_motor Infix.(m - dm) x in
+  Cga.apply_motor motion ref_q, Infix.((ahead - behind) *$ 0.5)
 
 let pack_jacobian ~mask ~batch ~bsz ~dof ~dim de =
   let rows = gather mask (reshape [| bsz * dof; Cga.size |] de) in

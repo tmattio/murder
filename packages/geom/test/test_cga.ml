@@ -380,6 +380,26 @@ let test_motors () =
   let moved = C.apply_motor m0 s in
   check_point ~msg:"a motor moves a sphere center" (C.sphere_center moved) (2., -2., 0.5);
   equal_scalar ~msg:"a motor preserves the sphere radius" 4. (C.sphere_radius2 moved);
+  let l = C.line p (p3 0. (-1.) 1.) in
+  let m = M.mul m0 m1 in
+  let dense = C.of_motor m in
+  equal_tensor
+    ~msg:"the action is the product by the embedded motor"
+    (C.gp (C.gp dense l) (C.reverse dense))
+    (C.apply_motor m l);
+  equal_tensor
+    ~msg:"a motor of norm 2 scales by 4"
+    Infix.(C.apply_motor m l *$ 4.)
+    (C.apply_motor Infix.(m *$ 2.) l);
+  let grid =
+    C.apply_motor
+      (stack ~axis:0 [ unsqueeze ~axes:[ 0 ] m0; unsqueeze ~axes:[ 0 ] m ])
+      (stack ~axis:0 [ p; l; l ])
+  in
+  raises_match ~msg:"a motor has eight coefficients" Exn.invalid_arg (fun () ->
+    ignore (C.apply_motor (create f32 [| 1 |] [| 1. |]) p));
+  equal ~msg:"batch axes broadcast" (array int) [| 2; 3; C.size |] (shape grid);
+  equal_tensor ~msg:"an element of the grid" (C.apply_motor m l) (get [ 1; 2 ] grid);
   let batch =
     C.apply_motor
       (M.translate (create f32 [| 2; 3 |] [| 0.; 0.; 1.; 1.; 0.; 0. |]))

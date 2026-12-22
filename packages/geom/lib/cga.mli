@@ -308,5 +308,6 @@ val of_motor : 'd Motor.t -> 'd t
 
 (** [apply_motor m x] is the action of the motor [m] on the multivector [x],
     [m x tilde(m)], without materialising the dense motor. Grades and
-    incidence relations are preserved. *)
+    incidence relations are preserved. For a unit motor scaled by [k], the result
+    is scaled by [k * k]; {!Motor.normalize} makes a motor unit. *)
 val apply_motor : 'd Motor.t -> 'd t -> 'd t

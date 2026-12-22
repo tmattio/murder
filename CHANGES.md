@@ -91,6 +91,10 @@ changes do not need an entry.
 
 ### geom
 
+- `Cga.apply_motor` and `Pga.apply_motor` act with the eight coefficients of the
+  motor and never build it as a multivector: moving a batch of points and the
+  Jacobians of `Geom_robot.Task` are several times faster. They no longer divide by
+  the squared norm of the motor, which changes the result for a non-unit motor.
 - Imported from `hennequin-lab/geom`.
 - Multivectors and motors carry nx's device set, as `'d Cga.t` and
   `'d Motor.t`: an operation computes where its operands lie. Constructors from

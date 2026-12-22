@@ -200,6 +200,26 @@ let test_motors () =
   and moved_pi = P.apply_motor m0 pi in
   equal_bool ~msg:"a motor preserves incidence" true (P.point_on_plane moved_p moved_pi);
   equal_bool ~msg:"the original incidence" true (P.point_on_plane p pi);
+  let l = P.line_through p (point 0. (-1.) 1.) in
+  let m = M.mul m0 m1 in
+  let dense = P.of_motor m in
+  equal_tensor
+    ~msg:"the action is the product by the embedded motor"
+    (P.gp (P.gp dense l) (P.reverse dense))
+    (P.apply_motor m l);
+  equal_tensor
+    ~msg:"a motor of norm 2 scales by 4"
+    Infix.(P.apply_motor m l *$ 4.)
+    (P.apply_motor Infix.(m *$ 2.) l);
+  let grid =
+    P.apply_motor
+      (stack ~axis:0 [ unsqueeze ~axes:[ 0 ] m0; unsqueeze ~axes:[ 0 ] m ])
+      (stack ~axis:0 [ p; l; l ])
+  in
+  raises_match ~msg:"a motor has eight coefficients" Exn.invalid_arg (fun () ->
+    ignore (P.apply_motor (create f32 [| 1 |] [| 1. |]) p));
+  equal ~msg:"batch axes broadcast" (array int) [| 2; 3; P.size |] (shape grid);
+  equal_tensor ~msg:"an element of the grid" (P.apply_motor m l) (get [ 1; 2 ] grid);
   let batch =
     P.apply_motor
       (M.translate (create f32 [| 2; 3 |] [| 0.; 0.; 1.; 1.; 0.; 0. |]))

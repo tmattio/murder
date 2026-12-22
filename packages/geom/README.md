@@ -592,8 +592,7 @@ vec (Cga.coords (Cga.apply_motor (arm 0) (Cga.point3 0. 0. 0.)))
 
 The same motor type embeds into `Cga` with `Cga.of_motor`, into `Pga` with
 `Pga.of_motor`, and acts on every object with `apply_motor`. The action is the
-dense sandwich `M X M~`; the packed representation is what kinematics pays for,
-and the dense embedding is built when an object is transformed.
+sandwich `M X M~`, computed from the eight coefficients of the motor.
 
 ![Six motors composed into a kinematic chain, with links, joints and an
 end-effector frame.](doc/figures/motor-arm.svg)

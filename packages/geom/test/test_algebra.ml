@@ -487,6 +487,10 @@ let test_properties =
         "gp distributes over addition"
         Gen.(triple a a a)
         (fun (x, y, z) -> Law.distributive (Support.tensor ()) A.gp ~over:add (x, y, z))
+    ; prop
+        "the scalar product is the scalar part of reverse times"
+        Gen.(pair a a)
+        (fun (x, y) -> equal_tensor (coeff (A.gp (A.reverse x) y) 0) (A.scalar_prod x y))
     ; prop "reverse is an involution" a (fun x ->
         Law.involutive (Support.tensor ()) A.reverse x)
     ; prop "grade involution is an involution" a (fun x ->

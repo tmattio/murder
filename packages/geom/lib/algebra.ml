@@ -281,6 +281,15 @@ module Make (S : SIGNATURE) (K : SCALAR) = struct
       float_of_int (Blade.clifford_conjugation_sign (Blade.of_int i)))
 
   let rev_vec = create dtype [| size |] rev_sign
+
+  (* [tilde(e_i) e_i]: the scalar part of [tilde(a) b] has no other terms. *)
+  let square_vec =
+    create
+      dtype
+      [| size |]
+      (Array.init size (fun i ->
+         rev_sign.(i) *. float_of_int (blade_mul_sign i i * metric_factor i i)))
+
   let gi_vec = create dtype [| size |] gi_sign
   let conj_vec = create dtype [| size |] conj_sign
 
@@ -434,8 +443,8 @@ module Make (S : SIGNATURE) (K : SCALAR) = struct
 
   let complement a = take_last complement_idx Infix.(a * place (beside a) complement_vec)
   let regressive a b = complement (op (complement a) (complement b))
-  let scalar_prod a b = coeff (gp (reverse a) b) (Blade.of_int 0)
-  let norm2 a = coeff (gp (reverse a) a) (Blade.of_int 0)
+  let scalar_prod a b = sum ~axes:[ -1 ] Infix.(a * b * place (beside a) square_vec)
+  let norm2 a = scalar_prod a a
   let norm a = Nx.sqrt (Nx.abs (norm2 a))
   let expand batch x = reshape (Array.append batch [| 1 |]) x
   let normalize a = Infix.(a / expand (batch_shape a) (norm a))
